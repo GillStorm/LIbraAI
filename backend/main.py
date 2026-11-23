@@ -6,7 +6,11 @@ import models
 # Create database tables
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="LibraAI API")
+app = FastAPI(
+    title="LibraAI API",
+    description="Intelligent Library & Research Knowledge Management System API",
+    version="2.0.0"
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -16,12 +20,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from routers import auth, books, papers
+from routers import auth, books, papers, circulation, recommendations, analytics
 
 app.include_router(auth.router)
 app.include_router(books.router)
 app.include_router(papers.router)
+app.include_router(circulation.router)
+app.include_router(recommendations.router)
+app.include_router(analytics.router)
 
 @app.get("/")
 def read_root():
-    return {"message": "Welcome to LibraAI API"}
+    return {
+        "name": "LibraAI API",
+        "status": "online",
+        "version": "2.0.0",
+        "message": "Welcome to LibraAI - Intelligent Library & Research Knowledge Management System"
+    }

@@ -1,81 +1,123 @@
-import { useState } from 'react';
-import { semanticSearch } from './api';
+import React, { useState, useEffect } from 'react';
+import Navbar from './components/Navbar';
+import AuthModal from './components/AuthModal';
+import DashboardView from './components/DashboardView';
+import BookCatalogView from './components/BookCatalogView';
+import MyLibraryView from './components/MyLibraryView';
+import ResearchRepositoryView from './components/ResearchRepositoryView';
+import SemanticSearchView from './components/SemanticSearchView';
+import UploadPaperView from './components/UploadPaperView';
+import AdminDeskView from './components/AdminDeskView';
+import { getStoredUser, clearAuthSession } from './api';
 import './index.css';
 
-function App() {
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+export default function App() {
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [user, setUser] = useState(null);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
 
-  const handleSearch = async (e) => {
-    e.preventDefault();
-    if (!query.trim()) return;
-    
-    setLoading(true);
-    setError('');
-    
-    try {
-      // Simulate login for MVP or hit the public semantic search
-      const data = await semanticSearch(query);
-      setResults(data);
-    } catch (err) {
-      setError('Failed to fetch results. Make sure backend is running.');
-      console.error(err);
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    const savedUser = getStoredUser();
+    if (savedUser) {
+      setUser(savedUser);
     }
+  }, []);
+
+  const handleAuthSuccess = (authData) => {
+    setUser({
+      id: authData.user_id,
+      name: authData.name,
+      role: authData.role,
+      email: authData.email
+    });
+  };
+
+  const handleLogout = () => {
+    clearAuthSession();
+    setUser(null);
+    setActiveTab('dashboard');
+  };
+
+  const handleTabChange = (tabId) => {
+    if ((tabId === 'mylibrary' || tabId === 'upload') && !user) {
+      setIsAuthOpen(true);
+      return;
+    }
+    if (tabId === 'admin' && (!user || (user.role !== 'librarian' && user.role !== 'admin'))) {
+      alert('Access restricted to Librarian / Admin staff.');
+      return;
+    }
+    setActiveTab(tabId);
   };
 
   return (
     <div className="app-container">
-      <header className="header">
-        <h1>LibraAI</h1>
-        <p style={{ color: 'var(--text-secondary)' }}>Intelligent Library & Research Knowledge System</p>
-      </header>
+      {/* Top Glass Navigation */}
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={handleTabChange}
+        user={user}
+        onOpenAuth={() => setIsAuthOpen(true)}
+        onLogout={handleLogout}
+      />
 
-      <form onSubmit={handleSearch} className="search-container">
-        <input 
-          type="text" 
-          className="search-input"
-          placeholder="Ask a research question... (e.g., How does CNN detect plant diseases?)"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button type="submit" className="search-btn" disabled={loading}>
-          {loading ? 'Searching...' : 'Search'}
-        </button>
-      </form>
-      
-      {error && <div style={{ color: '#ef4444', textAlign: 'center', marginBottom: '20px' }}>{error}</div>}
+      {/* Main View Router */}
+      <main>
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            user={user}
+            setActiveTab={handleTabChange}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
 
-      <div className="grid-container">
-        {results.map((result, idx) => (
-          <div key={idx} className="card glass-panel">
-            <span className="similarity-badge">
-              {(result.similarity_score * 100).toFixed(1)}% Match
-            </span>
-            <h3>{result.paper.title}</h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-              Published: {result.paper.year}
-            </p>
-            <p style={{ fontSize: '0.95rem', lineHeight: '1.6' }}>
-              {result.paper.abstract.substring(0, 150)}...
-            </p>
-          </div>
-        ))}
-      </div>
-      
-      {results.length === 0 && !loading && !error && (
-        <div style={{ textAlign: 'center', color: 'var(--text-secondary)', marginTop: '40px' }}>
-          <div className="glass-panel" style={{ display: 'inline-block' }}>
-            <h2>Welcome to LibraAI</h2>
-            <p>Try searching for a topic to see AI semantic search in action.</p>
-          </div>
-        </div>
-      )}
+        {activeTab === 'catalog' && (
+          <BookCatalogView
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
+
+        {activeTab === 'mylibrary' && user && (
+          <MyLibraryView
+            user={user}
+          />
+        )}
+
+        {activeTab === 'research' && (
+          <ResearchRepositoryView
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
+
+        {activeTab === 'semantic' && (
+          <SemanticSearchView
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
+
+        {activeTab === 'upload' && user && (
+          <UploadPaperView
+            user={user}
+            setActiveTab={handleTabChange}
+          />
+        )}
+
+        {activeTab === 'admin' && user && (user.role === 'librarian' || user.role === 'admin') && (
+          <AdminDeskView
+            user={user}
+          />
+        )}
+      </main>
+
+      {/* Sign In / Register Modal */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
     </div>
   );
 }
-
-export default App;

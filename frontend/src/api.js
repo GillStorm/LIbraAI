@@ -1,5 +1,58 @@
-const API_URL = 'http://localhost:8000';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
+// Token and Session helpers
+export const getStoredToken = () => localStorage.getItem('libra_token');
+export const getStoredUser = () => {
+    try {
+        const u = localStorage.getItem('libra_user');
+        return u ? JSON.parse(u) : null;
+    } catch {
+        return null;
+    }
+};
+
+export const setAuthSession = (token, user) => {
+    localStorage.setItem('libra_token', token);
+    localStorage.setItem('libra_user', JSON.stringify(user));
+};
+
+export const clearAuthSession = () => {
+    localStorage.removeItem('libra_token');
+    localStorage.removeItem('libra_user');
+};
+
+const authHeaders = () => {
+    const token = getStoredToken();
+    return token ? { 'Authorization': `Bearer ${token}` } : {};
+};
+
+// Generic fetch wrapper
+async function apiRequest(endpoint, options = {}) {
+    const headers = {
+        ...authHeaders(),
+        ...(options.headers || {})
+    };
+
+    const response = await fetch(`${API_URL}${endpoint}`, {
+        ...options,
+        headers
+    });
+
+    if (!response.ok) {
+        let errorMsg = `Request failed (${response.status})`;
+        try {
+            const errData = await response.json();
+            errorMsg = errData.detail || errData.message || errorMsg;
+        } catch {
+            // Ignore JSON parse error on non-json error responses
+        }
+        throw new Error(errorMsg);
+    }
+
+    return response.json();
+}
+
+// ================= AUTH API =================
 export const login = async (email, password) => {
     const formData = new URLSearchParams();
     formData.append('username', email);
@@ -7,24 +60,201 @@ export const login = async (email, password) => {
     
     const response = await fetch(`${API_URL}/auth/login`, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-        },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formData,
     });
     
-    if (!response.ok) throw new Error('Login failed');
+    if (!response.ok) {
+        let msg = 'Login failed';
+        try {
+            const err = await response.json();
+            msg = err.detail || msg;
+        } catch {}
+        throw new Error(msg);
+    }
+    
+    const data = await response.json();
+    setAuthSession(data.access_token, {
+        id: data.user_id,
+        name: data.name,
+        role: data.role,
+        email: email
+    });
+    return data;
+};
+
+export const register = async (userData) => {
+    return apiRequest('/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(userData)
+    });
+};
+
+export const getMe = async () => apiRequest('/auth/me');
+export const getUsers = async () => apiRequest('/auth/users');
+
+// ================= BOOKS API =================
+export const getBooks = async (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.search) query.append('search', params.search);
+    if (params.category_id) query.append('category_id', params.category_id);
+    if (params.author_id) query.append('author_id', params.author_id);
+    if (params.available_only) query.append('available_only', 'true');
+    if (params.limit) query.append('limit', params.limit);
+
+    return apiRequest(`/books/?${query.toString()}`);
+};
+
+export const getBookDetail = async (bookId) => apiRequest(`/books/${bookId}`);
+export const getCategories = async () => apiRequest('/books/categories');
+export const getAuthors = async () => apiRequest('/books/authors');
+
+export const createBook = async (bookData) => {
+    return apiRequest('/books/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bookData)
+    });
+};
+
+export const updateBook = async (bookId, bookData) => {
+    return apiRequest(`/books/${bookId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bookData)
+    });
+};
+
+export const deleteBook = async (bookId) => {
+    return apiRequest(`/books/${bookId}`, { method: 'DELETE' });
+};
+
+export const addBookCopy = async (bookId, copyData) => {
+    return apiRequest(`/books/${bookId}/copies`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(copyData)
+    });
+};
+
+// ================= CIRCULATION API =================
+export const borrowBook = async (bookId, dueDays = 14) => {
+    return apiRequest('/circulation/borrow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ book_id: bookId, due_days: dueDays })
+    });
+};
+
+export const returnBook = async (transactionId) => {
+    return apiRequest(`/circulation/return/${transactionId}`, { method: 'POST' });
+};
+
+export const getMyLoans = async (activeOnly = false) => {
+    return apiRequest(`/circulation/my-loans?active_only=${activeOnly}`);
+};
+
+export const getAllLoans = async (activeOnly = false) => {
+    return apiRequest(`/circulation/all-loans?active_only=${activeOnly}`);
+};
+
+export const getOverdueLoans = async () => apiRequest('/circulation/overdue');
+
+export const reserveBook = async (bookId) => {
+    return apiRequest('/circulation/reserve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ book_id: bookId })
+    });
+};
+
+export const getMyReservations = async () => apiRequest('/circulation/my-reservations');
+export const getAllReservations = async () => apiRequest('/circulation/reservations');
+
+export const cancelReservation = async (reservationId) => {
+    return apiRequest(`/circulation/reservations/${reservationId}/cancel`, { method: 'POST' });
+};
+
+export const getMyFines = async () => apiRequest('/circulation/my-fines');
+export const getAllFines = async (unpaidOnly = false) => {
+    return apiRequest(`/circulation/fines?unpaid_only=${unpaidOnly}`);
+};
+
+export const payFine = async (fineId) => {
+    return apiRequest(`/circulation/fines/${fineId}/pay`, { method: 'POST' });
+};
+
+// ================= RESEARCH PAPERS API =================
+export const getPapers = async (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.search) query.append('search', params.search);
+    if (params.domain_id) query.append('domain_id', params.domain_id);
+    if (params.year) query.append('year', params.year);
+    if (params.limit) query.append('limit', params.limit || 50);
+
+    return apiRequest(`/papers/?${query.toString()}`);
+};
+
+export const getPaperDetail = async (paperId) => apiRequest(`/papers/${paperId}`);
+
+export const semanticSearch = async (query, filters = {}) => {
+    const params = new URLSearchParams();
+    params.append('query', query);
+    if (filters.year_min) params.append('year_min', filters.year_min);
+    if (filters.domain_id) params.append('domain_id', filters.domain_id);
+    if (filters.limit) params.append('limit', filters.limit || 8);
+
+    return apiRequest(`/papers/search?${params.toString()}`);
+};
+
+export const uploadPaper = async (formData) => {
+    const token = getStoredToken();
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+
+    const response = await fetch(`${API_URL}/papers/upload`, {
+        method: 'POST',
+        headers,
+        body: formData
+    });
+
+    if (!response.ok) {
+        let msg = 'Upload failed';
+        try {
+            const err = await response.json();
+            msg = err.detail || msg;
+        } catch {}
+        throw new Error(msg);
+    }
     return response.json();
 };
 
-export const semanticSearch = async (query) => {
-    const response = await fetch(`${API_URL}/papers/search?query=${encodeURIComponent(query)}`);
-    if (!response.ok) throw new Error('Search failed');
-    return response.json();
+export const recordPaperInteraction = async (paperId, interactionType) => {
+    return apiRequest(`/papers/${paperId}/interact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paper_id: paperId, interaction_type: interactionType })
+    });
 };
 
-export const getBooks = async () => {
-    const response = await fetch(`${API_URL}/books/`);
-    if (!response.ok) throw new Error('Failed to fetch books');
-    return response.json();
+export const getSavedPapers = async () => apiRequest('/papers/saved');
+export const getPaperDownloadUrl = (paperId) => `${API_URL}/papers/${paperId}/download`;
+
+// ================= RECOMMENDATIONS & INTERESTS =================
+export const getRecommendations = async () => apiRequest('/recommendations/');
+export const getUserInterests = async () => apiRequest('/recommendations/interests');
+
+export const addUserInterest = async (interestData) => {
+    return apiRequest('/recommendations/interests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(interestData)
+    });
 };
+
+export const deleteUserInterest = async (interestId) => {
+    return apiRequest(`/recommendations/interests/${interestId}`, { method: 'DELETE' });
+};
+
+// ================= ANALYTICS =================
+export const getAnalyticsSummary = async () => apiRequest('/analytics/summary');

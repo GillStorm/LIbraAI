@@ -1,16 +1,25 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Form, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from database import get_db
+from datetime import datetime
+import os
+import json
+import re
+from pathlib import Path
+from typing import Optional, List
+import numpy as np
+from sklearn.metrics.pairwise import cosine_similarity
+import fitz # PyMuPDF
+
+from database import get_db, SessionLocal, engine
 from routers.auth import get_current_user
 import models
 import schemas
-import json
-import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
-from sentence_transformers import SentenceTransformer
-import fitz # PyMuPDF
 
 router = APIRouter(prefix="/papers", tags=["papers"])
+
+UPLOAD_DIR = Path("uploads")
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Lazy load model
 embedder = None
@@ -18,104 +27,410 @@ embedder = None
 def get_embedder():
     global embedder
     if embedder is None:
-        embedder = SentenceTransformer('all-MiniLM-L6-v2')
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        from sentence_transformers import SentenceTransformer
+        try:
+            embedder = SentenceTransformer('all-MiniLM-L6-v2', local_files_only=True)
+        except Exception:
+            embedder = SentenceTransformer('all-MiniLM-L6-v2')
     return embedder
 
-def process_document(paper_id: int, file_path: str, db: Session):
+def process_document_task(paper_id: int, file_path: str):
+    """Background worker to extract text, summary, keywords, and generate embeddings."""
+    db = SessionLocal()
     try:
-        # Extract text
         doc = fitz.open(file_path)
-        text = ""
-        for page in doc:
-            text += page.get_text()
-            if len(text) > 3000: # limit extraction to first few pages for speed
+        full_text = ""
+        for page_idx, page in enumerate(doc):
+            full_text += page.get_text()
+            if len(full_text) > 8000 or page_idx >= 5:
                 break
         
-        # In a real app we'd extract actual keywords and topic.
-        # For MVP we will just embed the first chunk of text.
+        abstract_chunk = full_text[:2500].strip()
         
+        # Simple heuristic keyword extraction
+        words = re.findall(r'[a-zA-Z]{4,}', abstract_chunk.lower())
+        stopwords = {"this", "that", "with", "from", "have", "were", "using", "their", "which", "paper", "presents", "proposed", "model", "results"}
+        keywords = [w for w in set(words) if w not in stopwords][:10]
+
+        # Generate embedding
         model = get_embedder()
-        embedding = model.encode(text[:2000]).tolist()
-        
+        embedding = model.encode(abstract_chunk[:2000]).tolist()
+
         paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
-        paper.embedding = embedding
-        
+        if paper:
+            paper.embedding = embedding
+            if not paper.abstract or len(paper.abstract) < 20:
+                paper.abstract = abstract_chunk[:500] + "..."
+
+            # Create or update DocumentMetadata
+            meta = db.query(models.DocumentMetadata).filter(models.DocumentMetadata.paper_id == paper_id).first()
+            if not meta:
+                meta = models.DocumentMetadata(
+                    paper_id=paper_id,
+                    keywords=keywords,
+                    topics=["Deep Learning", "Artificial Intelligence"],
+                    nlp_summary=abstract_chunk[:600]
+                )
+                db.add(meta)
+            else:
+                meta.keywords = keywords
+                meta.nlp_summary = abstract_chunk[:600]
+
         processing = db.query(models.DocumentProcessing).filter(models.DocumentProcessing.paper_id == paper_id).first()
-        processing.status = "COMPLETED"
-        
+        if processing:
+            processing.status = "COMPLETED"
+
         db.commit()
     except Exception as e:
+        db.rollback()
         processing = db.query(models.DocumentProcessing).filter(models.DocumentProcessing.paper_id == paper_id).first()
-        processing.status = "FAILED"
-        processing.error_message = str(e)
+        if processing:
+            processing.status = "FAILED"
+            processing.error_message = str(e)
+            db.commit()
+    finally:
+        db.close()
+
+
+# ================= DOMAINS & TOPICS =================
+@router.get("/domains", response_model=list[schemas.ResearchDomain])
+def get_domains(db: Session = Depends(get_db)):
+    return db.query(models.ResearchDomain).order_by(models.ResearchDomain.name).all()
+
+@router.get("/topics", response_model=list[schemas.ResearchTopic])
+def get_topics(domain_id: Optional[int] = None, db: Session = Depends(get_db)):
+    query = db.query(models.ResearchTopic)
+    if domain_id:
+        query = query.filter(models.ResearchTopic.domain_id == domain_id)
+    return query.order_by(models.ResearchTopic.name).all()
+
+
+# ================= PAPERS LISTING =================
+@router.get("/", response_model=list[schemas.ResearchPaper])
+def get_papers(
+    search: Optional[str] = None,
+    domain_id: Optional[int] = None,
+    year: Optional[int] = None,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db)
+):
+    query = db.query(models.ResearchPaper)
+    if search:
+        search_fmt = f"%{search.strip()}%"
+        query = query.filter(
+            (models.ResearchPaper.title.ilike(search_fmt)) |
+            (models.ResearchPaper.abstract.ilike(search_fmt))
+        )
+    if domain_id:
+        query = query.filter(models.ResearchPaper.domain_id == domain_id)
+    if year:
+        query = query.filter(models.ResearchPaper.year == year)
+
+    return query.order_by(models.ResearchPaper.year.desc()).offset(skip).limit(limit).all()
+
+
+# ================= SEMANTIC SEARCH =================
+@router.get("/search", response_model=list[schemas.PaperSimilarityResult])
+def semantic_search(
+    query: str,
+    limit: int = 6,
+    year_min: Optional[int] = None,
+    domain_id: Optional[int] = None,
+    db: Session = Depends(get_db)
+):
+    if not query.strip():
+        return []
+
+    model = get_embedder()
+    query_vector = model.encode(query).reshape(1, -1)
+
+    # Check dialect for PostgreSQL pgvector native query
+    if engine.dialect.name == "postgresql" and hasattr(models, "PGVECTOR_AVAILABLE") and models.PGVECTOR_AVAILABLE:
+        try:
+            # Native cosine distance using <=> operator
+            from sqlalchemy import select
+            vector_str = "[" + ",".join(map(str, query_vector[0])) + "]"
+            q = db.query(
+                models.ResearchPaper,
+                models.ResearchPaper.embedding.cosine_distance(query_vector[0]).label("distance")
+            ).filter(models.ResearchPaper.embedding.isnot(None))
+            if year_min:
+                q = q.filter(models.ResearchPaper.year >= year_min)
+            if domain_id:
+                q = q.filter(models.ResearchPaper.domain_id == domain_id)
+            results = q.order_by("distance").limit(limit).all()
+
+            output = []
+            for paper, distance in results:
+                similarity = max(0.0, 1.0 - float(distance))
+                output.append({
+                    "paper": paper,
+                    "similarity_score": round(similarity, 4)
+                })
+            return output
+        except Exception as e:
+            # Fall back to in-memory cosine similarity
+            pass
+
+    # SQLite fallback: in-memory cosine similarity on stored JSON embeddings
+    paper_query = db.query(models.ResearchPaper).filter(models.ResearchPaper.embedding.isnot(None))
+    if year_min:
+        paper_query = paper_query.filter(models.ResearchPaper.year >= year_min)
+    if domain_id:
+        paper_query = paper_query.filter(models.ResearchPaper.domain_id == domain_id)
+
+    papers = paper_query.all()
+    if not papers:
+        return []
+
+    embeddings = [p.embedding for p in papers if p.embedding and len(p.embedding) == 384]
+    valid_papers = [p for p in papers if p.embedding and len(p.embedding) == 384]
+
+    if not embeddings:
+        return []
+
+    embeddings_matrix = np.array(embeddings)
+    similarities = cosine_similarity(query_vector, embeddings_matrix)[0]
+
+    top_indices = np.argsort(similarities)[::-1][:limit]
+
+    results = []
+    for idx in top_indices:
+        sim = float(similarities[idx])
+        if sim > 0.05:
+            results.append({
+                "paper": valid_papers[idx],
+                "similarity_score": round(sim, 4)
+            })
+
+    return results
+
+
+# ================= SAVED PAPERS =================
+@router.get("/saved")
+def get_saved_papers(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    saved_interactions = db.query(models.PaperInteraction).filter(
+        models.PaperInteraction.user_id == current_user.id,
+        models.PaperInteraction.interaction_type == "SAVE"
+    ).order_by(models.PaperInteraction.timestamp.desc()).all()
+
+    papers = [si.paper for si in saved_interactions if si.paper]
+    return [
+        {
+            "id": p.id,
+            "title": p.title,
+            "abstract": p.abstract,
+            "year": p.year,
+            "doi": p.doi,
+            "document_url": p.document_url,
+            "access_level": p.access_level,
+            "saved_at": si.timestamp.isoformat()
+        }
+        for si, p in zip(saved_interactions, papers)
+    ]
+
+
+# ================= PAPER DETAILS & SIMILAR PAPERS =================
+@router.get("/{paper_id}")
+def get_paper_detail(
+    paper_id: int,
+    db: Session = Depends(get_db)
+):
+    paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Research paper not found")
+
+    # Compute top 3 similar papers using embeddings
+    similar = []
+    if paper.embedding and len(paper.embedding) == 384:
+        all_other = db.query(models.ResearchPaper).filter(
+            models.ResearchPaper.id != paper.id,
+            models.ResearchPaper.embedding.isnot(None)
+        ).limit(100).all()
+
+        if all_other:
+            target_vec = np.array(paper.embedding).reshape(1, -1)
+            other_matrix = np.array([p.embedding for p in all_other])
+            sims = cosine_similarity(target_vec, other_matrix)[0]
+            top_idxs = np.argsort(sims)[::-1][:3]
+            for idx in top_idxs:
+                similar.append({
+                    "id": all_other[idx].id,
+                    "title": all_other[idx].title,
+                    "year": all_other[idx].year,
+                    "abstract": all_other[idx].abstract[:200] + "...",
+                    "similarity_score": round(float(sims[idx]), 3)
+                })
+
+    meta = paper.document_metadata
+    keywords = meta.keywords if meta and meta.keywords else []
+
+    return {
+        "id": paper.id,
+        "title": paper.title,
+        "abstract": paper.abstract,
+        "year": paper.year,
+        "doi": paper.doi,
+        "type": paper.type,
+        "access_level": paper.access_level,
+        "document_url": paper.document_url,
+        "keywords": keywords,
+        "processing_status": paper.processing.status if paper.processing else "COMPLETED",
+        "similar_papers": similar
+    }
+
+
+# ================= INTERACTION =================
+@router.post("/{paper_id}/interact")
+def record_interaction(
+    paper_id: int,
+    req: schemas.PaperInteractionCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    interaction_type = req.interaction_type.upper()
+    if interaction_type not in ["VIEW", "SAVE", "DOWNLOAD", "CITE"]:
+        interaction_type = "VIEW"
+
+    # Avoid duplicate saves
+    if interaction_type == "SAVE":
+        existing_save = db.query(models.PaperInteraction).filter(
+            models.PaperInteraction.user_id == current_user.id,
+            models.PaperInteraction.paper_id == paper_id,
+            models.PaperInteraction.interaction_type == "SAVE"
+        ).first()
+        if existing_save:
+            return {"message": "Paper already in saved list", "interaction_id": existing_save.id}
+
+    interaction = models.PaperInteraction(
+        user_id=current_user.id,
+        paper_id=paper_id,
+        interaction_type=interaction_type,
+        timestamp=datetime.utcnow()
+    )
+    db.add(interaction)
+    db.commit()
+    return {"message": f"Recorded '{interaction_type}' interaction", "interaction_id": interaction.id}
+
+
+# ================= DOCUMENT DOWNLOAD & ACCESS =================
+@router.get("/{paper_id}/download")
+def download_paper(
+    paper_id: int,
+    current_user: Optional[models.User] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    # Enforce access permissions
+    level = (paper.access_level or "PUBLIC").upper()
+    user_role = (current_user.role or "student").lower() if current_user else "guest"
+
+    if level == "RESTRICTED" and user_role not in ["faculty", "librarian", "admin"]:
+        raise HTTPException(status_code=403, detail="Access Restricted: This document requires faculty or librarian clearance.")
+    if level == "METADATA_ONLY":
+        raise HTTPException(status_code=403, detail="Document Access: Full text file is restricted to metadata-only viewing.")
+
+    if not paper.document_url or not os.path.exists(paper.document_url):
+        # If it's a web/arXiv URL, redirect or return URL
+        if paper.document_url and paper.document_url.startswith("http"):
+            return {"document_url": paper.document_url}
+        raise HTTPException(status_code=404, detail="Physical document file not found on server storage.")
+
+    # Record download interaction
+    if current_user:
+        db.add(models.PaperInteraction(
+            user_id=current_user.id,
+            paper_id=paper.id,
+            interaction_type="DOWNLOAD",
+            timestamp=datetime.utcnow()
+        ))
         db.commit()
 
-@router.get("/", response_model=list[schemas.ResearchPaper])
-def get_papers(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return db.query(models.ResearchPaper).offset(skip).limit(limit).all()
+    return FileResponse(
+        path=paper.document_url,
+        filename=os.path.basename(paper.document_url),
+        media_type="application/pdf"
+    )
 
+
+# ================= UPLOAD =================
 @router.post("/upload")
 async def upload_paper(
-    title: str,
     background_tasks: BackgroundTasks,
+    title: str = Form(...),
+    abstract: Optional[str] = Form(None),
+    year: Optional[int] = Form(None),
+    doi: Optional[str] = Form(None),
+    access_level: Optional[str] = Form("PUBLIC"),
     file: UploadFile = File(...),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Save file
-    file_path = f"uploads/{file.filename}"
-    import os
-    os.makedirs("uploads", exist_ok=True)
+    # Validate file type
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024: # 25 MB limit
+        raise HTTPException(status_code=400, detail="File size exceeds maximum allowed limit of 25MB.")
+
+    # Save to disk
+    clean_filename = f"{int(datetime.utcnow().timestamp())}_{re.sub(r'[^a-zA-Z0-9_.-]', '_', file.filename)}"
+    file_path = UPLOAD_DIR / clean_filename
     with open(file_path, "wb") as buffer:
-        content = await file.read()
         buffer.write(content)
-        
+
+    paper_year = year or datetime.utcnow().year
     paper = models.ResearchPaper(
         title=title,
+        abstract=abstract or f"Uploaded research paper: {title}",
+        year=paper_year,
+        doi=doi,
+        access_level=access_level or "PUBLIC",
         uploaded_by=current_user.id,
-        document_url=file_path
+        document_url=file_path.as_posix()
     )
     db.add(paper)
     db.commit()
     db.refresh(paper)
-    
-    processing = models.DocumentProcessing(
-        paper_id=paper.id,
-        status="PENDING"
-    )
-    db.add(processing)
-    db.commit()
-    
-    # Process in background
-    background_tasks.add_task(process_document, paper.id, file_path, db)
-    
-    return {"message": "Paper uploaded and processing started", "paper_id": paper.id}
 
-@router.get("/search", response_model=list[schemas.PaperSimilarityResult])
-def semantic_search(query: str, limit: int = 5, db: Session = Depends(get_db)):
-    model = get_embedder()
-    query_vector = model.encode(query).reshape(1, -1)
-    
-    papers = db.query(models.ResearchPaper).filter(models.ResearchPaper.embedding.isnot(None)).all()
-    if not papers:
-        return []
-        
-    # Extract embeddings
-    embeddings = [paper.embedding for paper in papers]
-    embeddings_matrix = np.array(embeddings)
-    
-    # Calculate similarities
-    similarities = cosine_similarity(query_vector, embeddings_matrix)[0]
-    
-    # Sort results
-    top_indices = np.argsort(similarities)[::-1][:limit]
-    
-    results = []
-    for idx in top_indices:
-        if similarities[idx] > 0.1: # Threshold
-            results.append({
-                "paper": papers[idx],
-                "similarity_score": float(similarities[idx])
-            })
-            
-    return results
+    # Add Document record
+    doc_record = models.Document(
+        paper_id=paper.id,
+        title=title,
+        file_path=file_path.as_posix(),
+        file_type="pdf",
+        file_size=len(content),
+        access_level=access_level or "PUBLIC"
+    )
+    db.add(doc_record)
+
+    # Add DocumentProcessing record
+    proc_record = models.DocumentProcessing(
+        paper_id=paper.id,
+        status="PROCESSING"
+    )
+    db.add(proc_record)
+    db.commit()
+
+    # Launch background extraction & vector embedding
+    background_tasks.add_task(process_document_task, paper.id, file_path.as_posix())
+
+    return {
+        "message": "Paper uploaded successfully. Background text extraction and vector embedding initiated.",
+        "paper_id": paper.id,
+        "status": "PROCESSING"
+    }

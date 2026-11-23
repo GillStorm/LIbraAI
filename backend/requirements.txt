@@ -13,3 +13,5 @@ scikit-learn
 nltk
 pymupdf
 requests
+pgvector
+psycopg2-binary
