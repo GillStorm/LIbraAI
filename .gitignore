@@ -58,3 +58,7 @@ env/
 .vscode/
 *.swp
 *.swo
+
+# LibraAI database files
+backend/*.db
+backend/uploads/
