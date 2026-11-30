@@ -2,14 +2,31 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from database import engine
 import models
+import threading
+import logging
+
+logger = logging.getLogger("libraai")
 
 # Create database tables
 models.Base.metadata.create_all(bind=engine)
 
+def _prewarm_embedder():
+    """Load the sentence-transformer model in a background thread so the
+    first /papers/search request is instant instead of cold-loading."""
+    try:
+        from routers.papers import get_embedder
+        get_embedder()
+        logger.info("Embedder pre-warmed successfully.")
+    except Exception as e:
+        logger.warning(f"Embedder pre-warm skipped: {e}")
+
+# Start pre-warm in background thread immediately at import time
+threading.Thread(target=_prewarm_embedder, daemon=True).start()
+
 app = FastAPI(
     title="LibraAI API",
     description="Intelligent Library & Research Knowledge Management System API",
-    version="2.0.0"
+    version="2.0.0",
 )
 
 app.add_middleware(

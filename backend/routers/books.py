@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from database import get_db
 from routers.auth import get_current_user, require_role
 import models
@@ -36,7 +36,8 @@ def get_books(
     limit: int = 100,
     db: Session = Depends(get_db)
 ):
-    query = db.query(models.Book).filter(models.Book.is_active == True)
+    query = db.query(models.Book).filter(models.Book.is_active == True)\
+        .options(selectinload(models.Book.copies), selectinload(models.Book.authors), selectinload(models.Book.category))
 
     if search:
         search_fmt = f"%{search.strip()}%"

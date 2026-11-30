@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import func, text
 from datetime import datetime
+import time
 from database import get_db, engine
 from routers.auth import require_role
 import models
@@ -9,8 +10,19 @@ import schemas
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
+# Simple in-memory cache: (timestamp, result)
+_analytics_cache: dict = {"ts": 0, "data": None}
+CACHE_TTL = 30  # seconds
+
 @router.get("/summary")
 def get_analytics_summary(db: Session = Depends(get_db)):
+    global _analytics_cache
+    now_ts = time.monotonic()
+
+    # Return cached result if still fresh
+    if _analytics_cache["data"] and (now_ts - _analytics_cache["ts"]) < CACHE_TTL:
+        return _analytics_cache["data"]
+
     now = datetime.utcnow()
 
     total_books = db.query(models.Book).filter(models.Book.is_active == True).count()
@@ -68,7 +80,7 @@ def get_analytics_summary(db: Session = Depends(get_db)):
 
     most_borrowed_books = [{"id": bb[0], "title": bb[1], "borrows": bb[2]} for bb in borrowed_books_raw]
 
-    return {
+    result = {
         "total_books": total_books,
         "available_copies": available_copies,
         "total_papers": total_papers,
@@ -82,3 +94,7 @@ def get_analytics_summary(db: Session = Depends(get_db)):
         "most_viewed_papers": most_viewed_papers,
         "most_borrowed_books": most_borrowed_books
     }
+
+    # Store in cache
+    _analytics_cache = {"ts": now_ts, "data": result}
+    return result
