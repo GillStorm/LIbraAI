@@ -1,225 +1,621 @@
-import React, { useState } from 'react';
-import { semanticSearch, recordPaperInteraction, getPaperDetail, getPaperDownloadUrl } from '../api';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Sparkles,
+  Search,
+  Tags,
+  Compass,
+  Info,
+  Plus,
+  Trash2,
+  ExternalLink,
+  RefreshCw,
+  LogIn
+} from 'lucide-react';
+import PageHeader from './ui/PageHeader';
+import SearchBar from './ui/SearchBar';
+import PaperCard from './ui/PaperCard';
+import StatusBadge from './ui/StatusBadge';
+import { LoadingState, EmptyState, ErrorState, AlertBanner } from './ui/StateFeedback';
+import {
+  semanticSearch,
+  getRecommendations,
+  getUserInterests,
+  addUserInterest,
+  deleteUserInterest,
+  getPapers,
+  getDomains
+} from '../api';
+import { formatPaperTitle, cleanKeywords } from '../utils/formatters';
 
-export default function SemanticSearchView({ user, onOpenAuth }) {
+const EXAMPLE_QUERIES = [
+  'Vision Transformers for medical image segmentation',
+  'Federated learning for privacy-preserving healthcare data',
+  'Self-supervised speech recognition in noisy environments',
+  'Diffusion models for high-resolution image synthesis',
+  'Convolutional neural networks for plant disease detection'
+];
+
+export default function SemanticSearchView({
+  user,
+  savedPaperIds,
+  onToggleSave,
+  onOpenPaperDetail,
+  onOpenBookDetail,
+  onOpenAuth
+}) {
+  const [subTab, setSubTab] = useState('search'); // 'search' | 'recommendations' | 'keywords'
+
+  // Semantic Search state
   const [query, setQuery] = useState('');
   const [yearMin, setYearMin] = useState('');
+  const [domainId, setDomainId] = useState('');
+  const [domains, setDomains] = useState([]);
   const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [selectedPaper, setSelectedPaper] = useState(null);
-  const [actionMsg, setActionMsg] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState('');
 
-  const suggestedQueries = [
-    "How does CNN detect plant diseases from leaf images?",
-    "Vision Transformers for medical image segmentation",
-    "Federated learning for privacy-preserving medical imaging",
-    "Self-supervised speech recognition in noisy environments",
-    "Diffusion models for high-resolution image synthesis"
-  ];
+  // Recommendations & Interests state
+  const [recommendations, setRecommendations] = useState([]);
+  const [interests, setInterests] = useState([]);
+  const [recsLoading, setRecsLoading] = useState(false);
+  const [recsError, setRecsError] = useState('');
+  const [newTopic, setNewTopic] = useState('');
+  const [newKeywords, setNewKeywords] = useState('');
+  const [savingInterest, setSavingInterest] = useState(false);
 
-  const handleSearch = async (searchQuery) => {
-    const q = searchQuery || query;
-    if (!q.trim()) return;
+  // Extracted Keywords & Topics Explorer state
+  const [corpusPapers, setCorpusPapers] = useState([]);
+  const [corpusLoading, setCorpusLoading] = useState(false);
 
-    setLoading(true);
-    setError('');
-    setActionMsg('');
+  useEffect(() => {
+    getDomains().then((d) => setDomains(d || [])).catch(() => {});
+  }, []);
 
-    try {
-      const data = await semanticSearch(q, {
-        year_min: yearMin ? parseInt(yearMin) : undefined,
-        limit: 8
-      });
-      setResults(data);
-    } catch (err) {
-      setError(err.message || 'Failed to fetch semantic search results.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleOpenDetail = async (paperId) => {
-    try {
-      const detail = await getPaperDetail(paperId);
-      setSelectedPaper(detail);
-      if (user) recordPaperInteraction(paperId, 'VIEW').catch(() => {});
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleSave = async (paperId) => {
+  const loadRecommendationsAndInterests = useCallback(async () => {
     if (!user) {
-      onOpenAuth();
+      setRecommendations([]);
+      setInterests([]);
       return;
     }
+    setRecsLoading(true);
+    setRecsError('');
     try {
-      const res = await recordPaperInteraction(paperId, 'SAVE');
-      setActionMsg(res.message);
+      const [recsRes, intRes] = await Promise.all([
+        getRecommendations(),
+        getUserInterests()
+      ]);
+      setRecommendations(recsRes || []);
+      setInterests(intRes || []);
     } catch (err) {
-      alert(err.message);
+      setRecsError(err.message || 'Unable to load recommendations.');
+    } finally {
+      setRecsLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (subTab === 'recommendations') {
+      loadRecommendationsAndInterests();
+    }
+  }, [subTab, loadRecommendationsAndInterests]);
+
+  useEffect(() => {
+    if (subTab === 'keywords' && corpusPapers.length === 0) {
+      setCorpusLoading(true);
+      getPapers({ limit: 200 })
+        .then((data) => setCorpusPapers(data || []))
+        .catch(() => {})
+        .finally(() => setCorpusLoading(false));
+    }
+  }, [subTab, corpusPapers.length]);
+
+  const handleSearch = async (overrideQuery = null) => {
+    const q = (overrideQuery !== null ? overrideQuery : query).trim();
+    if (!q) return;
+
+    setSearchLoading(true);
+    setSearchError('');
+    setHasSearched(true);
+    try {
+      const data = await semanticSearch(q, {
+        year_min: yearMin ? parseInt(yearMin, 10) : undefined,
+        domain_id: domainId ? parseInt(domainId, 10) : undefined,
+        limit: 9
+      });
+      setResults(data || []);
+    } catch (err) {
+      setSearchError(err.message || 'Semantic search failed.');
+    } finally {
+      setSearchLoading(false);
     }
   };
+
+  const handleAddInterest = async (e) => {
+    e.preventDefault();
+    if (!newTopic.trim()) return;
+    setSavingInterest(true);
+    setRecsError('');
+    try {
+      await addUserInterest({
+        topic: newTopic.trim(),
+        keywords: newKeywords.trim() || null
+      });
+      setNewTopic('');
+      setNewKeywords('');
+      await loadRecommendationsAndInterests();
+    } catch (err) {
+      setRecsError(err.message || 'Could not save research interest.');
+    } finally {
+      setSavingInterest(false);
+    }
+  };
+
+  const handleDeleteInterest = async (interestId) => {
+    try {
+      await deleteUserInterest(interestId);
+      await loadRecommendationsAndInterests();
+    } catch (err) {
+      setRecsError(err.message || 'Could not remove interest.');
+    }
+  };
+
+  // Aggregate extracted keywords & curated topics from loaded papers
+  const metadataSummary = useMemo(() => {
+    const keywordFreq = new Map();
+    const extractedTopicFreq = new Map();
+    const curatedTopicFreq = new Map();
+
+    corpusPapers.forEach((p) => {
+      const { items } = cleanKeywords(p.keywords);
+      items.forEach((kw) => keywordFreq.set(kw, (keywordFreq.get(kw) || 0) + 1));
+      (p.extracted_topics || []).forEach((tp) =>
+        extractedTopicFreq.set(tp, (extractedTopicFreq.get(tp) || 0) + 1)
+      );
+      (p.topics || []).forEach((tp) => {
+        if (tp?.name) curatedTopicFreq.set(tp.name, (curatedTopicFreq.get(tp.name) || 0) + 1);
+      });
+    });
+
+    const sortEntries = (map, max) =>
+      Array.from(map.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, max);
+
+    return {
+      keywords: sortEntries(keywordFreq, 24),
+      extractedTopics: sortEntries(extractedTopicFreq, 12),
+      curatedTopics: sortEntries(curatedTopicFreq, 12)
+    };
+  }, [corpusPapers]);
 
   return (
     <div>
-      <div style={{ textAlign: 'center', marginBottom: '32px' }}>
-        <h2 style={{ fontSize: '2.4rem', margin: '0 0 10px 0', background: 'var(--accent-gradient)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-          AI Semantic Research Discovery
-        </h2>
-        <p style={{ color: 'var(--text-secondary)', maxWidth: '650px', margin: '0 auto', fontSize: '1.05rem' }}>
-          Query across 100+ research papers using natural language. Powered by 384-dimensional dense vector embeddings and cosine similarity scoring.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Semantic Vector Engine · 384D Embeddings"
+        title="AI Discovery"
+        subtitle="Explore research by conceptual meaning, manage tailored recommendations, and inspect extracted keywords across the repository."
+      />
 
-      {actionMsg && (
-        <div className="alert-banner alert-success">
-          <span>{actionMsg}</span>
-          <button onClick={() => setActionMsg('')} style={{ background: 'transparent', border: 'none', color: '#6ee7b7', cursor: 'pointer' }}>✕</button>
-        </div>
-      )}
-
-      {/* Main Search Input Form */}
-      <form onSubmit={(e) => { e.preventDefault(); handleSearch(); }} className="search-container" style={{ maxWidth: '850px', margin: '0 auto 20px auto' }}>
-        <input 
-          type="text" 
-          className="search-input"
-          placeholder="Ask a scientific question or concept... (e.g. How does CNN detect plant diseases?)"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button type="submit" className="search-btn" disabled={loading}>
-          {loading ? 'Embedding & Searching...' : 'Semantic Search'}
-        </button>
-      </form>
-
-      {/* Suggested Search Prompts */}
-      <div style={{ maxWidth: '850px', margin: '0 auto 36px auto', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-        <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>💡 Try asking:</span>
-        {suggestedQueries.map((prompt, idx) => (
+      <div style={{ marginBottom: '20px' }}>
+        <div className="segmented-tabs" role="tablist" aria-label="AI Discovery tools">
           <button
-            key={idx}
             type="button"
-            className="filter-pill"
-            style={{ fontSize: '0.78rem' }}
-            onClick={() => {
-              setQuery(prompt);
-              handleSearch(prompt);
-            }}
+            role="tab"
+            aria-selected={subTab === 'search'}
+            className={`segmented-tab ${subTab === 'search' ? 'active' : ''}`}
+            onClick={() => setSubTab('search')}
           >
-            {prompt}
+            <Search size={15} />
+            Semantic Search
           </button>
-        ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'recommendations'}
+            className={`segmented-tab ${subTab === 'recommendations' ? 'active' : ''}`}
+            onClick={() => setSubTab('recommendations')}
+          >
+            <Compass size={15} />
+            AI Recommendations
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'keywords'}
+            className={`segmented-tab ${subTab === 'keywords' ? 'active' : ''}`}
+            onClick={() => setSubTab('keywords')}
+          >
+            <Tags size={15} />
+            Extracted Keywords &amp; Topics
+          </button>
+        </div>
       </div>
 
-      {error && <div className="alert-banner alert-error" style={{ maxWidth: '850px', margin: '0 auto 24px auto' }}>{error}</div>}
+      {/* ================= TAB 1: SEMANTIC SEARCH ================= */}
+      {subTab === 'search' && (
+        <div>
+          <div className="toolbar-panel">
+            <SearchBar
+              value={query}
+              onChange={setQuery}
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSearch();
+              }}
+              onClear={() => {
+                setQuery('');
+                setResults([]);
+                setHasSearched(false);
+              }}
+              placeholder="Ask a natural-language research question or describe a methodology..."
+              buttonLabel="Run Semantic Search"
+              loading={searchLoading}
+              variant="ai"
+              ariaLabel="Semantic research search"
+              rightSlot={
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <select
+                    aria-label="Minimum publication year"
+                    className="select-control"
+                    style={{ height: '40px' }}
+                    value={yearMin}
+                    onChange={(e) => setYearMin(e.target.value)}
+                  >
+                    <option value="">Any Year</option>
+                    <option value="2024">2024+</option>
+                    <option value="2022">2022+</option>
+                    <option value="2020">2020+</option>
+                    <option value="2018">2018+</option>
+                  </select>
+                  {domains.length > 0 && (
+                    <select
+                      aria-label="Research domain"
+                      className="select-control"
+                      style={{ height: '40px' }}
+                      value={domainId}
+                      onChange={(e) => setDomainId(e.target.value)}
+                    >
+                      <option value="">All Domains</option>
+                      {domains.map((d) => (
+                        <option key={d.id} value={d.id}>{d.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              }
+            />
 
-      {/* Results Grid */}
-      <div className="grid-container">
-        {results.map((result, idx) => (
-          <div key={idx} className="card glass-panel">
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="similarity-badge">
-                  {(result.similarity_score * 100).toFixed(1)}% Match
-                </span>
-                <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                  Published {result.paper.year}
-                </span>
-              </div>
-              <h3 style={{ margin: '0 0 10px 0', fontSize: '1.2rem', color: '#f8fafc' }}>
-                {result.paper.title}
-              </h3>
-              <p style={{ fontSize: '0.92rem', lineHeight: '1.6', color: 'var(--text-secondary)', margin: '0 0 16px 0' }}>
-                {result.paper.abstract ? result.paper.abstract.substring(0, 200) + '...' : ''}
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px', paddingTop: '12px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-              <button
-                className="btn-secondary"
-                style={{ flex: 1, fontSize: '0.85rem' }}
-                onClick={() => handleOpenDetail(result.paper.id)}
-              >
-                Inspect Paper & AI Similar
-              </button>
-              <button
-                className="btn-secondary"
-                style={{ fontSize: '0.85rem', padding: '8px 12px' }}
-                title="Bookmark to My Library"
-                onClick={() => handleSave(result.paper.id)}
-              >
-                ⭐ Save
-              </button>
+            <div className="filter-chips">
+              <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginRight: '4px' }}>
+                Example queries:
+              </span>
+              {EXAMPLE_QUERIES.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="chip-btn"
+                  onClick={() => {
+                    setQuery(prompt);
+                    handleSearch(prompt);
+                  }}
+                >
+                  {prompt}
+                </button>
+              ))}
             </div>
           </div>
-        ))}
-      </div>
 
-      {/* Initial Welcome State */}
-      {results.length === 0 && !loading && !error && (
-        <div style={{ textAlign: 'center', color: 'var(--text-secondary)', marginTop: '40px' }}>
-          <div className="glass-panel" style={{ display: 'inline-block', maxWidth: '600px', padding: '40px' }}>
-            <h3 style={{ marginTop: 0, color: '#f8fafc' }}>Discover Scientific Insights by Meaning</h3>
-            <p style={{ lineHeight: '1.6', fontSize: '0.95rem' }}>
-              Unlike keyword match, LibraAI's dense vector semantic search understands the contextual scientific concepts behind your queries.
-            </p>
+          <div className="alert-banner alert-info" style={{ marginBottom: '20px' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+              <Info size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <span style={{ fontSize: '0.84rem' }}>
+                <strong>About similarity scores:</strong> Percentages represent cosine similarity between your query and paper abstract embeddings (<span className="mono">all-MiniLM-L6-v2</span>, 384D). They measure conceptual overlap, not scientific quality or peer-review status.
+              </span>
+            </div>
           </div>
+
+          {searchError && <ErrorState message={searchError} onRetry={() => handleSearch()} />}
+
+          {searchLoading ? (
+            <LoadingState message="Encoding query vector and computing cosine similarity..." />
+          ) : results.length > 0 ? (
+            <div className="cards-grid">
+              {results.map((item) => (
+                <PaperCard
+                  key={item.paper.id}
+                  paper={item.paper}
+                  similarityScore={item.similarity_score}
+                  isSaved={savedPaperIds.has(item.paper.id)}
+                  onOpenDetail={onOpenPaperDetail}
+                  onToggleSave={onToggleSave}
+                  onFindSimilar={onOpenPaperDetail}
+                />
+              ))}
+            </div>
+          ) : hasSearched && !searchError ? (
+            <EmptyState
+              icon={Search}
+              title="No semantically close papers found"
+              description="Try rephrasing your research concept or relaxing the minimum publication year filter."
+            />
+          ) : (
+            <EmptyState
+              icon={Sparkles}
+              title="Search by scientific concept, not just exact keywords"
+              description="Enter a research topic, problem statement, or methodology above to rank publications by semantic proximity."
+            />
+          )}
         </div>
       )}
 
-      {/* Paper Detail Modal */}
-      {selectedPaper && (
-        <div className="modal-overlay" onClick={() => setSelectedPaper(null)}>
-          <div className="modal-content glass-panel" onClick={(e) => e.stopPropagation()}>
-            <button className="modal-close" onClick={() => setSelectedPaper(null)}>&times;</button>
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
-              <span className="badge" style={{ background: 'rgba(59,130,246,0.2)', color: '#60a5fa' }}>
-                {selectedPaper.access_level || 'PUBLIC'}
-              </span>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginLeft: 'auto' }}>
-                Year {selectedPaper.year}
-              </span>
-            </div>
-            <h2 style={{ marginTop: 0, fontSize: '1.4rem' }}>{selectedPaper.title}</h2>
-            {selectedPaper.doi && <div style={{ color: '#93c5fd', fontFamily: 'monospace', fontSize: '0.85rem', marginBottom: '14px' }}>DOI: {selectedPaper.doi}</div>}
-            
-            <p style={{ color: 'var(--text-secondary)', lineHeight: '1.6', fontSize: '0.95rem', marginBottom: '20px' }}>
-              {selectedPaper.abstract}
-            </p>
+      {/* ================= TAB 2: AI RECOMMENDATIONS & INTERESTS ================= */}
+      {subTab === 'recommendations' && (
+        <div>
+          {!user ? (
+            <EmptyState
+              icon={Compass}
+              title="Sign in for personalized recommendations"
+              description="LibraAI tailors book and paper recommendations from your borrowing history, saved research papers, and declared interests."
+              action={
+                <button type="button" className="btn btn-primary" onClick={onOpenAuth}>
+                  <LogIn size={15} />
+                  Sign In
+                </button>
+              }
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              <AlertBanner type="error" message={recsError} onDismiss={() => setRecsError('')} />
 
-            {selectedPaper.similar_papers?.length > 0 && (
-              <div style={{ marginBottom: '20px', background: 'rgba(255,255,255,0.02)', padding: '14px', borderRadius: '10px' }}>
-                <h4 style={{ margin: '0 0 10px 0', color: '#93c5fd' }}>Related Publications by Vector Similarity:</h4>
-                {selectedPaper.similar_papers.map((sp) => (
-                  <div key={sp.id} style={{ padding: '8px 0', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{sp.title}</span>
-                      <span className="similarity-badge" style={{ margin: 0 }}>{(sp.similarity_score * 100).toFixed(0)}% Match</span>
-                    </div>
+              {/* User Research Interests */}
+              <section className="surface-card">
+                <div className="section-header">
+                  <div>
+                    <h2 className="section-title">Declared Research Interests</h2>
+                    <p className="section-subtitle">
+                      Topics added here directly inform vector-based paper suggestions and book matching
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={loadRecommendationsAndInterests}
+                    disabled={recsLoading}
+                  >
+                    <RefreshCw size={13} />
+                    Refresh Recommendations
+                  </button>
+                </div>
 
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button className="btn-secondary" onClick={() => handleSave(selectedPaper.id)}>
-                ⭐ Save Bookmark
-              </button>
-              {selectedPaper.document_url && (
-                <a
-                  href={selectedPaper.document_url.startsWith('http') ? selectedPaper.document_url : getPaperDownloadUrl(selectedPaper.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-primary"
-                  style={{ textDecoration: 'none', display: 'inline-block' }}
-                >
-                  Access Document PDF ↗
-                </a>
+                <form onSubmit={handleAddInterest} className="search-row" style={{ marginBottom: '14px' }}>
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={{ flex: 1, minWidth: '200px', height: '38px' }}
+                    placeholder="Primary research topic (e.g. Graph Neural Networks)"
+                    value={newTopic}
+                    onChange={(e) => setNewTopic(e.target.value)}
+                    required
+                  />
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={{ flex: 1, minWidth: '200px', height: '38px' }}
+                    placeholder="Optional keywords (e.g. molecular, message passing)"
+                    value={newKeywords}
+                    onChange={(e) => setNewKeywords(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-ai" disabled={savingInterest}>
+                    <Plus size={15} />
+                    {savingInterest ? 'Saving...' : 'Add Interest'}
+                  </button>
+                </form>
+
+                {interests.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                    No explicit research interests saved yet. Recommendations currently rely on your borrowing and reading history.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {interests.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '5px 10px',
+                          borderRadius: 'var(--radius-md)',
+                          background: 'var(--color-ai-subtle)',
+                          border: '1px solid var(--color-ai-border)',
+                          fontSize: '0.82rem'
+                        }}
+                      >
+                        <span style={{ fontWeight: 600, color: 'var(--color-ai)' }}>{item.topic}</span>
+                        {item.keywords && (
+                          <span style={{ color: 'var(--text-secondary)' }}>({item.keywords})</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteInterest(item.id)}
+                          aria-label={`Remove interest ${item.topic}`}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--text-muted)',
+                            cursor: 'pointer',
+                            padding: '2px',
+                            display: 'inline-flex'
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Recommendations Feed */}
+              {recsLoading ? (
+                <LoadingState message="Computing personalized book and research recommendations..." />
+              ) : recommendations.length === 0 ? (
+                <EmptyState
+                  icon={Compass}
+                  title="No recommendations returned"
+                  description="Add a research interest above or save a few papers in the repository."
+                />
+              ) : (
+                <div className="cards-grid">
+                  {recommendations.map((rec) => {
+                    const isPaper = rec.target_type === 'PAPER';
+                    const displayTitle = isPaper ? formatPaperTitle(rec.title).display : rec.title;
+                    return (
+                      <article key={`${rec.target_type}-${rec.item_id}`} className="paper-card">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          <div className="paper-card-top">
+                            <StatusBadge status={rec.target_type} />
+                            {typeof rec.score === 'number' && (
+                              <StatusBadge
+                                status="SCORE"
+                                tone="ai"
+                                label={`${(rec.score * 100).toFixed(0)}% Relevance`}
+                              />
+                            )}
+                          </div>
+
+                          <h3 className="paper-title">{displayTitle}</h3>
+                          <p className="paper-abstract">{rec.description}</p>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle)' }}>
+                          {rec.reason && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--color-ai)' }}>
+                              {rec.reason}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ width: '100%' }}
+                            onClick={() =>
+                              isPaper ? onOpenPaperDetail(rec.item_id) : onOpenBookDetail(rec.item_id)
+                            }
+                          >
+                            {isPaper ? 'Inspect Paper & Similar' : 'Inspect Book & Availability'}
+                            <ExternalLink size={13} />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
               )}
             </div>
-          </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= TAB 3: EXTRACTED KEYWORDS & TOPICS ================= */}
+      {subTab === 'keywords' && (
+        <div>
+          {corpusLoading ? (
+            <LoadingState message="Inspecting extracted and curated metadata across the repository..." />
+          ) : (
+            <div className="cards-grid-2col">
+              <section className="surface-card">
+                <div className="section-header">
+                  <div>
+                    <h2 className="section-title">Automated PDF Keywords</h2>
+                    <p className="section-subtitle">
+                      Extracted heuristically by PyMuPDF ingestion from uploaded full-text PDFs
+                    </p>
+                  </div>
+                </div>
+                {metadataSummary.keywords.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+                    No automated PDF keywords have been extracted yet. Upload a research PDF to trigger automated keyword indexing.
+                  </p>
+                ) : (
+                  <div className="filter-chips">
+                    {metadataSummary.keywords.map(([kw, count]) => (
+                      <button
+                        key={kw}
+                        type="button"
+                        className="chip-btn"
+                        onClick={() => {
+                          setSubTab('search');
+                          setQuery(kw);
+                          handleSearch(kw);
+                        }}
+                      >
+                        {kw} <span style={{ opacity: 0.7 }}>({count})</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="surface-card">
+                <div className="section-header">
+                  <div>
+                    <h2 className="section-title">Subject &amp; Topic Classifications</h2>
+                    <p className="section-subtitle">
+                      Distinguishes curated repository topics from auto-assigned ingestion tags
+                    </p>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '6px' }}>
+                      Curated Repository Topics
+                    </div>
+                    {metadataSummary.curatedTopics.length === 0 ? (
+                      <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                        No curated paper-topic links assigned in database.
+                      </span>
+                    ) : (
+                      <div className="filter-chips">
+                        {metadataSummary.curatedTopics.map(([tp, count]) => (
+                          <StatusBadge key={tp} status="CURATED" tone="primary" label={`${tp} (${count})`} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '6px' }}>
+                      Auto-Tagged Ingestion Areas
+                    </div>
+                    {metadataSummary.extractedTopics.length === 0 ? (
+                      <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                        None recorded yet.
+                      </span>
+                    ) : (
+                      <div className="filter-chips">
+                        {metadataSummary.extractedTopics.map(([tp, count]) => (
+                          <button
+                            key={tp}
+                            type="button"
+                            className="chip-btn"
+                            onClick={() => {
+                              setSubTab('search');
+                              setQuery(tp);
+                              handleSearch(tp);
+                            }}
+                          >
+                            {tp} ({count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-const API_URL = import.meta.env.VITE_API_URL || 'http://192.168.1.14:8000';
+const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:8000`;
 
 // Token and Session helpers
 export const getStoredToken = () => localStorage.getItem('libra_token');
@@ -46,7 +46,9 @@ async function apiRequest(endpoint, options = {}) {
         } catch {
             // Ignore JSON parse error on non-json error responses
         }
-        throw new Error(errorMsg);
+        const err = new Error(errorMsg);
+        err.status = response.status;
+        throw err;
     }
 
     return response.json();
@@ -57,13 +59,13 @@ export const login = async (email, password) => {
     const formData = new URLSearchParams();
     formData.append('username', email);
     formData.append('password', password);
-    
+
     const response = await fetch(`${API_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formData,
     });
-    
+
     if (!response.ok) {
         let msg = 'Login failed';
         try {
@@ -72,7 +74,7 @@ export const login = async (email, password) => {
         } catch {}
         throw new Error(msg);
     }
-    
+
     const data = await response.json();
     setAuthSession(data.access_token, {
         id: data.user_id,
@@ -186,12 +188,20 @@ export const payFine = async (fineId) => {
 };
 
 // ================= RESEARCH PAPERS API =================
+export const getDomains = async () => apiRequest('/papers/domains');
+export const getTopics = async (domainId = null) => {
+    const query = domainId ? `?domain_id=${domainId}` : '';
+    return apiRequest(`/papers/topics${query}`);
+};
+
 export const getPapers = async (params = {}) => {
     const query = new URLSearchParams();
     if (params.search) query.append('search', params.search);
     if (params.domain_id) query.append('domain_id', params.domain_id);
     if (params.year) query.append('year', params.year);
-    if (params.limit) query.append('limit', params.limit || 50);
+    if (params.paper_type) query.append('paper_type', params.paper_type);
+    if (params.access_level) query.append('access_level', params.access_level);
+    query.append('limit', params.limit || 200);
 
     return apiRequest(`/papers/?${query.toString()}`);
 };
@@ -203,7 +213,7 @@ export const semanticSearch = async (query, filters = {}) => {
     params.append('query', query);
     if (filters.year_min) params.append('year_min', filters.year_min);
     if (filters.domain_id) params.append('domain_id', filters.domain_id);
-    if (filters.limit) params.append('limit', filters.limit || 8);
+    params.append('limit', filters.limit || 10);
 
     return apiRequest(`/papers/search?${params.toString()}`);
 };
@@ -229,6 +239,41 @@ export const uploadPaper = async (formData) => {
     return response.json();
 };
 
+export const uploadPaperWithProgress = (formData, onProgress) => {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${API_URL}/papers/upload`);
+
+        const token = getStoredToken();
+        if (token) {
+            xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        }
+
+        xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable && typeof onProgress === 'function') {
+                const percent = Math.round((event.loaded / event.total) * 100);
+                onProgress(percent);
+            }
+        };
+
+        xhr.onload = () => {
+            let parsed = null;
+            try {
+                parsed = JSON.parse(xhr.responseText);
+            } catch {}
+
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(parsed);
+            } else {
+                reject(new Error((parsed && (parsed.detail || parsed.message)) || `Upload failed (${xhr.status})`));
+            }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error during document upload.'));
+        xhr.send(formData);
+    });
+};
+
 export const recordPaperInteraction = async (paperId, interactionType) => {
     return apiRequest(`/papers/${paperId}/interact`, {
         method: 'POST',
@@ -237,8 +282,47 @@ export const recordPaperInteraction = async (paperId, interactionType) => {
     });
 };
 
+export const removeSavedPaper = async (paperId) => {
+    return apiRequest(`/papers/${paperId}/save`, { method: 'DELETE' });
+};
+
 export const getSavedPapers = async () => apiRequest('/papers/saved');
 export const getPaperDownloadUrl = (paperId) => `${API_URL}/papers/${paperId}/download`;
+
+export const accessPaperDocument = async (paper) => {
+    // External arXiv or web URL: still verify access rules if needed via backend or open directly for PUBLIC
+    if (paper.document_url && paper.document_url.startsWith('http') && (!paper.access_level || paper.access_level === 'PUBLIC')) {
+        window.open(paper.document_url, '_blank', 'noopener,noreferrer');
+        return;
+    }
+
+    const response = await fetch(`${API_URL}/papers/${paper.id}/download`, {
+        headers: { ...authHeaders() }
+    });
+
+    if (!response.ok) {
+        let errorMsg = `Document access denied (${response.status})`;
+        try {
+            const errData = await response.json();
+            errorMsg = errData.detail || errorMsg;
+        } catch {}
+        throw new Error(errorMsg);
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+        const payload = await response.json();
+        if (payload.document_url) {
+            window.open(payload.document_url, '_blank', 'noopener,noreferrer');
+            return;
+        }
+    }
+
+    const blob = await response.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
+};
 
 // ================= RECOMMENDATIONS & INTERESTS =================
 export const getRecommendations = async () => apiRequest('/recommendations/');

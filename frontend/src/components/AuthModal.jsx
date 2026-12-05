@@ -1,4 +1,7 @@
 import React, { useState } from 'react';
+import { LogIn, UserPlus, GraduationCap, Shield, BookOpen } from 'lucide-react';
+import Modal from './ui/Modal';
+import { AlertBanner } from './ui/StateFeedback';
 import { login, register } from '../api';
 
 export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
@@ -11,8 +14,6 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  if (!isOpen) return null;
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -21,16 +22,12 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
     try {
       if (isRegister) {
         await register({ name, email, password, role, department });
-        // Automatically login after registration
-        const authData = await login(email, password);
-        onAuthSuccess(authData);
-      } else {
-        const authData = await login(email, password);
-        onAuthSuccess(authData);
       }
+      const authData = await login(email, password);
+      onAuthSuccess(authData);
       onClose();
     } catch (err) {
-      setError(err.message || 'Authentication failed');
+      setError(err.message || 'Authentication failed.');
     } finally {
       setLoading(false);
     }
@@ -44,74 +41,79 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       onAuthSuccess(authData);
       onClose();
     } catch (err) {
-      setError(err.message || 'Demo login failed');
+      setError(err.message || 'Demo login failed.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content glass-panel" onClick={(e) => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose}>&times;</button>
-        
-        <h2 style={{ marginTop: 0, textAlign: 'center' }}>
-          {isRegister ? 'Create LibraAI Account' : 'Welcome to LibraAI'}
-        </h2>
-        <p style={{ textAlign: 'center', color: 'var(--text-secondary)', marginBottom: '24px' }}>
-          {isRegister ? 'Register for full library borrowing & research privileges' : 'Sign in to access your loans, reservations, and AI research tools'}
-        </p>
-
-        {/* Quick Demo Login Buttons */}
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      size="sm"
+      title={isRegister ? 'Create Academic Account' : 'Sign in to LibraAI'}
+      subtitle={
+        isRegister
+          ? 'Register for borrowing privileges, saved papers, and AI discovery.'
+          : 'Access loans, holds, bookmarks, and personalized recommendations.'
+      }
+    >
+      <div>
         {!isRegister && (
-          <div style={{ marginBottom: '20px', padding: '14px', background: 'rgba(59, 130, 246, 0.1)', borderRadius: '12px', border: '1px solid rgba(59, 130, 246, 0.25)' }}>
-            <div style={{ fontSize: '0.85rem', color: '#93c5fd', fontWeight: 600, marginBottom: '8px' }}>
-              ⚡ Quick Demo Sign-In:
+          <div
+            style={{
+              marginBottom: '18px',
+              padding: '12px',
+              background: 'var(--bg-surface-subtle)',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--border-subtle)'
+            }}
+          >
+            <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Demo Accounts
             </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button 
-                type="button" 
-                className="btn-secondary" 
-                style={{ fontSize: '0.82rem', padding: '6px 12px' }}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => handleQuickLogin('student@libra.ai', 'student123')}
                 disabled={loading}
               >
-                👤 Alice (Student)
+                <BookOpen size={13} />
+                Alice (Student)
               </button>
-              <button 
-                type="button" 
-                className="btn-secondary" 
-                style={{ fontSize: '0.82rem', padding: '6px 12px' }}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => handleQuickLogin('faculty@libra.ai', 'faculty123')}
                 disabled={loading}
               >
-                🎓 Prof. Turing (Faculty)
+                <GraduationCap size={13} />
+                Prof. Turing (Faculty)
               </button>
-              <button 
-                type="button" 
-                className="btn-secondary" 
-                style={{ fontSize: '0.82rem', padding: '6px 12px' }}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => handleQuickLogin('admin@libra.ai', 'admin123')}
                 disabled={loading}
               >
-                🛡️ Admin Librarian
+                <Shield size={13} />
+                Admin Librarian
               </button>
             </div>
           </div>
         )}
 
-        {error && (
-          <div className="alert-banner alert-error" style={{ marginBottom: '16px' }}>
-            <span>{error}</span>
-          </div>
-        )}
+        <AlertBanner type="error" message={error} onDismiss={() => setError('')} />
 
         <form onSubmit={handleSubmit}>
           {isRegister && (
             <>
               <div className="form-group">
-                <label>Full Name</label>
+                <label className="form-label" htmlFor="auth-name">Full Name</label>
                 <input
+                  id="auth-name"
                   type="text"
                   required
                   className="form-control"
@@ -121,43 +123,53 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                 />
               </div>
 
-              <div className="form-group">
-                <label>Role</label>
-                <select className="form-control" value={role} onChange={(e) => setRole(e.target.value)}>
-                  <option value="student">Student</option>
-                  <option value="faculty">Faculty / Researcher</option>
-                  <option value="librarian">Librarian</option>
-                </select>
-              </div>
+              <div className="form-grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="auth-role">Academic Role</label>
+                  <select
+                    id="auth-role"
+                    className="form-control"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value)}
+                  >
+                    <option value="student">Student</option>
+                    <option value="faculty">Faculty / Researcher</option>
+                    <option value="librarian">Librarian</option>
+                  </select>
+                </div>
 
-              <div className="form-group">
-                <label>Department</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="e.g. Computer Science & AI"
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                />
+                <div className="form-group">
+                  <label className="form-label" htmlFor="auth-dept">Department</label>
+                  <input
+                    id="auth-dept"
+                    type="text"
+                    className="form-control"
+                    placeholder="e.g. Computer Science"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                  />
+                </div>
               </div>
             </>
           )}
 
           <div className="form-group">
-            <label>Email Address</label>
+            <label className="form-label" htmlFor="auth-email">Email Address</label>
             <input
+              id="auth-email"
               type="email"
               required
               className="form-control"
-              placeholder="e.g. student@libra.ai"
+              placeholder="name@institution.edu"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
           </div>
 
           <div className="form-group">
-            <label>Password</label>
+            <label className="form-label" htmlFor="auth-password">Password</label>
             <input
+              id="auth-password"
               type="password"
               required
               className="form-control"
@@ -167,29 +179,46 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             />
           </div>
 
-          <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '12px' }} disabled={loading}>
-            {loading ? 'Authenticating...' : isRegister ? 'Register & Sign In' : 'Sign In'}
+          <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '6px' }} disabled={loading}>
+            {isRegister ? <UserPlus size={15} /> : <LogIn size={15} />}
+            {loading ? 'Authenticating...' : isRegister ? 'Create Account & Sign In' : 'Sign In'}
           </button>
         </form>
 
-        <div style={{ textAlign: 'center', marginTop: '18px', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+        <div style={{ textAlign: 'center', marginTop: '16px', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
           {isRegister ? (
-            <span>
+            <>
               Already have an account?{' '}
-              <a href="#login" style={{ color: 'var(--accent-color)', fontWeight: 600 }} onClick={(e) => { e.preventDefault(); setIsRegister(false); }}>
-                Sign In
-              </a>
-            </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '2px 6px', color: 'var(--color-ai)' }}
+                onClick={() => {
+                  setIsRegister(false);
+                  setError('');
+                }}
+              >
+                Sign in
+              </button>
+            </>
           ) : (
-            <span>
-              Don't have an account yet?{' '}
-              <a href="#register" style={{ color: 'var(--accent-color)', fontWeight: 600 }} onClick={(e) => { e.preventDefault(); setIsRegister(true); }}>
-                Register here
-              </a>
-            </span>
+            <>
+              New to LibraAI?{' '}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '2px 6px', color: 'var(--color-ai)' }}
+                onClick={() => {
+                  setIsRegister(true);
+                  setError('');
+                }}
+              >
+                Register an account
+              </button>
+            </>
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

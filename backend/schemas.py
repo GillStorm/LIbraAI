@@ -231,6 +231,10 @@ class ResearchPaper(ResearchPaperBase):
     uploaded_by: Optional[int] = None
     domain_id: Optional[int] = None
     topics: List[ResearchTopic] = []
+    keywords: List[str] = []
+    extracted_topics: List[str] = []
+    nlp_summary: Optional[str] = None
+    processing_status: Optional[str] = None
 
     class Config:
         from_attributes = True

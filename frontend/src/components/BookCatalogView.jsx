@@ -1,65 +1,89 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { BookOpen } from 'lucide-react';
+import PageHeader from './ui/PageHeader';
+import SearchBar from './ui/SearchBar';
+import FilterBar from './ui/FilterBar';
+import BookCard from './ui/BookCard';
+import BookDetailModal from './BookDetailModal';
+import { LoadingState, EmptyState, ErrorState, AlertBanner } from './ui/StateFeedback';
 import { getBooks, getCategories, getBookDetail, borrowBook, reserveBook } from '../api';
 
 export default function BookCatalogView({ user, onOpenAuth }) {
   const [books, setBooks] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [selectedCategory, setSelectedCategory] = useState('');
   const [search, setSearch] = useState('');
-  const [availableOnly, setAvailableOnly] = useState(false);
+  const [availabilityFilter, setAvailabilityFilter] = useState('all'); // 'all' | 'available' | 'unavailable'
+  const [sortBy, setSortBy] = useState('title'); // 'title' | 'year_desc' | 'copies_desc'
+
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [selectedBook, setSelectedBook] = useState(null);
   const [modalLoading, setModalLoading] = useState(false);
+  const [busyBookId, setBusyBookId] = useState(null);
   const [actionMsg, setActionMsg] = useState('');
   const [actionError, setActionError] = useState('');
 
-  const fetchBooks = async () => {
+  const fetchCategories = useCallback(async () => {
+    try {
+      const cats = await getCategories();
+      setCategories(cats || []);
+    } catch {
+      // Categories filter remains optional if call fails
+    }
+  }, []);
+
+  const fetchBooks = useCallback(async (overrideSearch = null) => {
     setLoading(true);
+    setError('');
     try {
       const data = await getBooks({
-        search,
-        category_id: selectedCategory,
-        available_only: availableOnly
+        search: overrideSearch !== null ? overrideSearch : search,
+        category_id: selectedCategory ? parseInt(selectedCategory, 10) : undefined,
+        available_only: availabilityFilter === 'available'
       });
-      setBooks(data);
+      setBooks(data || []);
     } catch (err) {
-      console.error(err);
+      setError(err.message || 'Unable to load the book catalogue.');
     } finally {
       setLoading(false);
     }
-  };
-
-  const fetchCategories = async () => {
-    try {
-      const cats = await getCategories();
-      setCategories(cats);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  }, [search, selectedCategory, availabilityFilter]);
 
   useEffect(() => {
     fetchCategories();
-  }, []);
+  }, [fetchCategories]);
 
   useEffect(() => {
     fetchBooks();
-  }, [selectedCategory, availableOnly]);
+  }, [selectedCategory, availabilityFilter]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     fetchBooks();
   };
 
+  const handleClearSearch = () => {
+    setSearch('');
+    fetchBooks('');
+  };
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setSelectedCategory('');
+    setAvailabilityFilter('all');
+    setSortBy('title');
+    fetchBooks('');
+  };
+
   const handleOpenDetail = async (bookId) => {
     setModalLoading(true);
-    setActionMsg('');
     setActionError('');
     try {
       const detail = await getBookDetail(bookId);
       setSelectedBook(detail);
     } catch (err) {
-      alert(err.message);
+      setActionError(err.message || 'Could not load book details.');
     } finally {
       setModalLoading(false);
     }
@@ -70,15 +94,21 @@ export default function BookCatalogView({ user, onOpenAuth }) {
       onOpenAuth();
       return;
     }
+    setBusyBookId(bookId);
     setActionMsg('');
     setActionError('');
     try {
       const res = await borrowBook(bookId);
       setActionMsg(res.message);
-      fetchBooks();
-      if (selectedBook) handleOpenDetail(bookId);
+      await fetchBooks();
+      if (selectedBook && selectedBook.id === bookId) {
+        const refreshed = await getBookDetail(bookId);
+        setSelectedBook(refreshed);
+      }
     } catch (err) {
-      setActionError(err.message);
+      setActionError(err.message || 'Failed to borrow copy.');
+    } finally {
+      setBusyBookId(null);
     }
   };
 
@@ -87,219 +117,148 @@ export default function BookCatalogView({ user, onOpenAuth }) {
       onOpenAuth();
       return;
     }
+    setBusyBookId(bookId);
     setActionMsg('');
     setActionError('');
     try {
       const res = await reserveBook(bookId);
-      setActionMsg(`Reservation placed successfully! (ID: ${res.id})`);
-      fetchBooks();
+      setActionMsg(`Reservation placed successfully (Hold #${res.id}).`);
+      await fetchBooks();
     } catch (err) {
-      setActionError(err.message);
+      setActionError(err.message || 'Failed to place reservation.');
+    } finally {
+      setBusyBookId(null);
     }
   };
 
+  const displayedBooks = useMemo(() => {
+    let list = [...books];
+    if (availabilityFilter === 'unavailable') {
+      list = list.filter((b) => (b.available_copies_count ?? 0) === 0);
+    }
+    list.sort((a, b) => {
+      if (sortBy === 'year_desc') return (b.year || 0) - (a.year || 0);
+      if (sortBy === 'copies_desc') return (b.available_copies_count || 0) - (a.available_copies_count || 0);
+      return (a.title || '').localeCompare(b.title || '');
+    });
+    return list;
+  }, [books, availabilityFilter, sortBy]);
+
+  const hasActiveFilters = Boolean(search || selectedCategory || availabilityFilter !== 'all');
+
   return (
     <div>
-      <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ fontSize: '1.8rem', margin: '0 0 8px 0' }}>Academic Book Catalogue</h2>
-        <p style={{ color: 'var(--text-secondary)', margin: 0 }}>
-          Explore physical library inventory, check shelf availability, borrow copies, or reserve textbooks.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Library Holdings"
+        title="Academic Book Catalogue"
+        subtitle="Search physical holdings by title, author, ISBN, or subject category. Inspect copy barcodes and borrow or reserve directly."
+      />
 
-      {actionMsg && (
-        <div className="alert-banner alert-success">
-          <span>{actionMsg}</span>
-          <button onClick={() => setActionMsg('')} style={{ background: 'transparent', border: 'none', color: '#6ee7b7', cursor: 'pointer' }}>✕</button>
-        </div>
-      )}
+      <AlertBanner type="success" message={actionMsg} onDismiss={() => setActionMsg('')} />
+      <AlertBanner type="error" message={actionError} onDismiss={() => setActionError('')} />
 
-      {actionError && (
-        <div className="alert-banner alert-error">
-          <span>{actionError}</span>
-          <button onClick={() => setActionError('')} style={{ background: 'transparent', border: 'none', color: '#fca5a5', cursor: 'pointer' }}>✕</button>
-        </div>
-      )}
-
-      {/* Search & Filter Bar */}
-      <form onSubmit={handleSearchSubmit} className="search-container">
-        <input
-          type="text"
-          className="search-input"
-          placeholder="Search by book title, author name, or ISBN..."
+      <div className="toolbar-panel">
+        <SearchBar
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={setSearch}
+          onSubmit={handleSearchSubmit}
+          onClear={handleClearSearch}
+          placeholder="Search by book title, author name, or ISBN..."
+          buttonLabel="Search"
+          loading={loading}
+          ariaLabel="Search book catalogue"
         />
-        <button type="submit" className="search-btn">Search Catalog</button>
-      </form>
 
-      {/* Category Pills & Toggle */}
-      <div className="filter-bar">
-        <button
-          className={`filter-pill ${selectedCategory === null ? 'active' : ''}`}
-          onClick={() => setSelectedCategory(null)}
+        <FilterBar
+          hasActiveFilters={hasActiveFilters}
+          onReset={handleResetFilters}
+          resultSummary={`${displayedBooks.length} ${displayedBooks.length === 1 ? 'title' : 'titles'} shown`}
         >
-          All Categories
-        </button>
-        {categories.map((c) => (
-          <button
-            key={c.id}
-            className={`filter-pill ${selectedCategory === c.id ? 'active' : ''}`}
-            onClick={() => setSelectedCategory(c.id)}
-          >
-            {c.name}
-          </button>
-        ))}
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto', fontSize: '0.88rem', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={availableOnly}
-            onChange={(e) => setAvailableOnly(e.target.checked)}
-          />
-          Available Copies Only
-        </label>
+          <div className="filter-group">
+            <label className="filter-label" htmlFor="cat-filter">Category</label>
+            <select
+              id="cat-filter"
+              className="select-control"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+            >
+              <option value="">All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="filter-group">
+            <label className="filter-label" htmlFor="avail-filter">Availability</label>
+            <select
+              id="avail-filter"
+              className="select-control"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value)}
+            >
+              <option value="all">All Holdings</option>
+              <option value="available">Available Now</option>
+              <option value="unavailable">Checked Out Only</option>
+            </select>
+          </div>
+
+          <div className="filter-group">
+            <label className="filter-label" htmlFor="sort-books">Sort</label>
+            <select
+              id="sort-books"
+              className="select-control"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
+              <option value="title">Title (A–Z)</option>
+              <option value="year_desc">Publication Year (Newest)</option>
+              <option value="copies_desc">Most Available Copies</option>
+            </select>
+          </div>
+        </FilterBar>
       </div>
 
-      {/* Books Grid */}
       {loading ? (
-        <div className="glass-panel" style={{ textAlign: 'center', padding: '40px' }}>Loading catalog...</div>
-      ) : books.length === 0 ? (
-        <div className="glass-panel" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
-          No books found matching your criteria. Try adjusting your search query or filters.
-        </div>
+        <LoadingState message="Loading academic catalogue..." />
+      ) : error ? (
+        <ErrorState message={error} onRetry={() => fetchBooks()} />
+      ) : displayedBooks.length === 0 ? (
+        <EmptyState
+          icon={BookOpen}
+          title="No catalogue titles match your query"
+          description="Try broadening your search terms, clearing category constraints, or viewing checked-out holdings."
+          action={
+            hasActiveFilters ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleResetFilters}>
+                Reset all filters
+              </button>
+            ) : null
+          }
+        />
       ) : (
-        <div className="grid-container">
-          {books.map((b) => {
-            const hasAvailable = b.available_copies_count > 0;
-            return (
-              <div key={b.id} className="card glass-panel">
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                    <span className={`badge ${hasAvailable ? 'badge-available' : 'badge-overdue'}`}>
-                      {b.available_copies_count} of {b.total_copies_count} Available
-                    </span>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                      Year {b.year}
-                    </span>
-                  </div>
-
-                  <h3 style={{ margin: '0 0 6px 0', fontSize: '1.2rem', color: '#f8fafc' }}>
-                    {b.title}
-                  </h3>
-
-                  <p style={{ color: '#93c5fd', fontSize: '0.88rem', margin: '0 0 10px 0' }}>
-                    By {b.authors?.map(a => a.name).join(', ') || 'Various Authors'}
-                  </p>
-
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '14px' }}>
-                    <div><strong>Category:</strong> {b.category?.name || 'General'}</div>
-                    {b.isbn && <div><strong>ISBN:</strong> {b.isbn}</div>}
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: '8px', marginTop: '10px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                  <button
-                    className="btn-secondary"
-                    style={{ flex: 1, fontSize: '0.85rem' }}
-                    onClick={() => handleOpenDetail(b.id)}
-                  >
-                    Details & Inventory
-                  </button>
-                  {hasAvailable ? (
-                    <button
-                      className="btn-primary"
-                      style={{ flex: 1, fontSize: '0.85rem' }}
-                      onClick={() => handleBorrow(b.id)}
-                    >
-                      Borrow Copy
-                    </button>
-                  ) : (
-                    <button
-                      className="btn-secondary"
-                      style={{ flex: 1, fontSize: '0.85rem', borderColor: '#f59e0b', color: '#fbbf24' }}
-                      onClick={() => handleReserve(b.id)}
-                    >
-                      Reserve Book
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+        <div className="cards-grid">
+          {displayedBooks.map((book) => (
+            <BookCard
+              key={book.id}
+              book={book}
+              busyId={busyBookId}
+              onOpenDetail={handleOpenDetail}
+              onBorrow={handleBorrow}
+              onReserve={handleReserve}
+            />
+          ))}
         </div>
       )}
 
-      {/* Book Detail & Copy Inventory Modal */}
-      {selectedBook && (
-        <div className="modal-overlay" onClick={() => setSelectedBook(null)}>
-          <div className="modal-content glass-panel" onClick={(e) => e.stopPropagation()}>
-            <button className="modal-close" onClick={() => setSelectedBook(null)}>&times;</button>
-            <div style={{ marginBottom: '16px' }}>
-              <span className={`badge ${selectedBook.available_copies_count > 0 ? 'badge-available' : 'badge-overdue'}`}>
-                {selectedBook.available_copies_count} of {selectedBook.total_copies_count} Available
-              </span>
-            </div>
-            <h2 style={{ marginTop: 0, marginBottom: '6px' }}>{selectedBook.title}</h2>
-            <p style={{ color: '#93c5fd', margin: '0 0 12px 0' }}>
-              By {selectedBook.authors?.map(a => a.name).join(', ')}
-            </p>
-
-            <div style={{ background: 'rgba(255,255,255,0.03)', padding: '12px 16px', borderRadius: '10px', marginBottom: '20px', fontSize: '0.9rem' }}>
-              <div><strong>Category:</strong> {selectedBook.category?.name}</div>
-              <div><strong>Publication Year:</strong> {selectedBook.year}</div>
-              {selectedBook.isbn && <div><strong>ISBN:</strong> {selectedBook.isbn}</div>}
-              {selectedBook.publisher && <div><strong>Publisher:</strong> {selectedBook.publisher}</div>}
-              {selectedBook.edition && <div><strong>Edition:</strong> {selectedBook.edition}</div>}
-            </div>
-
-            {selectedBook.description && (
-              <div style={{ marginBottom: '20px', fontSize: '0.92rem', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
-                {selectedBook.description}
-              </div>
-            )}
-
-            <h3 style={{ fontSize: '1.1rem', marginBottom: '10px' }}>📦 Physical Copy Inventory</h3>
-            <div className="table-container" style={{ marginBottom: '24px' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Barcode</th>
-                    <th>Location</th>
-                    <th>Status</th>
-                    <th>Availability</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedBook.copies?.map((cp) => (
-                    <tr key={cp.id}>
-                      <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{cp.barcode}</td>
-                      <td>{cp.location || 'Main Stack'}</td>
-                      <td>
-                        <span className={`badge ${cp.available ? 'badge-available' : 'badge-borrowed'}`}>
-                          {cp.status}
-                        </span>
-                      </td>
-                      <td>{cp.available ? '✅ Available' : '❌ Checked Out'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              {selectedBook.available_copies_count > 0 ? (
-                <button className="btn-primary" onClick={() => handleBorrow(selectedBook.id)}>
-                  Issue / Borrow Available Copy
-                </button>
-              ) : (
-                <button className="btn-secondary" style={{ borderColor: '#f59e0b', color: '#fbbf24' }} onClick={() => handleReserve(selectedBook.id)}>
-                  Place Hold / Reserve Book
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <BookDetailModal
+        book={selectedBook}
+        loading={modalLoading}
+        busy={Boolean(selectedBook && busyBookId === selectedBook.id)}
+        onClose={() => setSelectedBook(null)}
+        onBorrow={handleBorrow}
+        onReserve={handleReserve}
+      />
     </div>
   );
 }

@@ -246,6 +246,22 @@ class ResearchPaper(Base):
     interactions = relationship("PaperInteraction", back_populates="paper", cascade="all, delete-orphan")
     recommendations = relationship("Recommendation", back_populates="paper")
 
+    @property
+    def keywords(self):
+        return self.document_metadata.keywords if self.document_metadata and self.document_metadata.keywords else []
+
+    @property
+    def extracted_topics(self):
+        return self.document_metadata.topics if self.document_metadata and self.document_metadata.topics else []
+
+    @property
+    def nlp_summary(self):
+        return self.document_metadata.nlp_summary if self.document_metadata else None
+
+    @property
+    def processing_status(self):
+        return self.processing.status if self.processing else "COMPLETED"
+
 
 class Document(Base):
     __tablename__ = "documents"

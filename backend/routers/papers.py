@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Form, Query, status
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from datetime import datetime
 import os
 import json
@@ -12,7 +12,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import fitz # PyMuPDF
 
 from database import get_db, SessionLocal, engine
-from routers.auth import get_current_user
+from routers.auth import get_current_user, get_optional_current_user
 import models
 import schemas
 
@@ -113,11 +113,17 @@ def get_papers(
     search: Optional[str] = None,
     domain_id: Optional[int] = None,
     year: Optional[int] = None,
+    paper_type: Optional[str] = None,
+    access_level: Optional[str] = None,
     skip: int = 0,
     limit: int = 50,
     db: Session = Depends(get_db)
 ):
-    query = db.query(models.ResearchPaper)
+    query = db.query(models.ResearchPaper).options(
+        selectinload(models.ResearchPaper.document_metadata),
+        selectinload(models.ResearchPaper.processing),
+        selectinload(models.ResearchPaper.topics)
+    )
     if search:
         search_fmt = f"%{search.strip()}%"
         query = query.filter(
@@ -128,8 +134,12 @@ def get_papers(
         query = query.filter(models.ResearchPaper.domain_id == domain_id)
     if year:
         query = query.filter(models.ResearchPaper.year == year)
+    if paper_type:
+        query = query.filter(models.ResearchPaper.type == paper_type)
+    if access_level:
+        query = query.filter(models.ResearchPaper.access_level == access_level)
 
-    return query.order_by(models.ResearchPaper.year.desc()).offset(skip).limit(limit).all()
+    return query.order_by(models.ResearchPaper.year.desc(), models.ResearchPaper.id.desc()).offset(skip).limit(limit).all()
 
 
 # ================= SEMANTIC SEARCH =================
@@ -228,6 +238,9 @@ def get_saved_papers(
             "abstract": p.abstract,
             "year": p.year,
             "doi": p.doi,
+            "type": p.type,
+            "metadata_json": p.metadata_json,
+            "keywords": p.keywords,
             "document_url": p.document_url,
             "access_level": p.access_level,
             "saved_at": si.timestamp.isoformat()
@@ -260,11 +273,16 @@ def get_paper_detail(
             sims = cosine_similarity(target_vec, other_matrix)[0]
             top_idxs = np.argsort(sims)[::-1][:3]
             for idx in top_idxs:
+                other_paper = all_other[idx]
+                other_meta = other_paper.metadata_json if isinstance(other_paper.metadata_json, dict) else {}
                 similar.append({
-                    "id": all_other[idx].id,
-                    "title": all_other[idx].title,
-                    "year": all_other[idx].year,
-                    "abstract": all_other[idx].abstract[:200] + "...",
+                    "id": other_paper.id,
+                    "title": other_paper.title,
+                    "year": other_paper.year,
+                    "type": other_paper.type,
+                    "access_level": other_paper.access_level,
+                    "authors": other_meta.get("authors", []),
+                    "abstract": other_paper.abstract[:200] + "...",
                     "similarity_score": round(float(sims[idx]), 3)
                 })
 
@@ -280,8 +298,12 @@ def get_paper_detail(
         "type": paper.type,
         "access_level": paper.access_level,
         "document_url": paper.document_url,
+        "metadata_json": paper.metadata_json,
         "keywords": keywords,
+        "extracted_topics": meta.topics if meta and meta.topics else [],
+        "nlp_summary": meta.nlp_summary if meta else None,
         "processing_status": paper.processing.status if paper.processing else "COMPLETED",
+        "error_message": paper.processing.error_message if paper.processing else None,
         "similar_papers": similar
     }
 
@@ -323,11 +345,30 @@ def record_interaction(
     return {"message": f"Recorded '{interaction_type}' interaction", "interaction_id": interaction.id}
 
 
+@router.delete("/{paper_id}/save")
+def remove_saved_paper(
+    paper_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    saved = db.query(models.PaperInteraction).filter(
+        models.PaperInteraction.user_id == current_user.id,
+        models.PaperInteraction.paper_id == paper_id,
+        models.PaperInteraction.interaction_type == "SAVE"
+    ).all()
+    if not saved:
+        return {"message": "Paper was not in saved bookmarks."}
+    for item in saved:
+        db.delete(item)
+    db.commit()
+    return {"message": "Removed paper from saved bookmarks."}
+
+
 # ================= DOCUMENT DOWNLOAD & ACCESS =================
 @router.get("/{paper_id}/download")
 def download_paper(
     paper_id: int,
-    current_user: Optional[models.User] = Depends(get_current_user),
+    current_user: Optional[models.User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db)
 ):
     paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
@@ -338,6 +379,8 @@ def download_paper(
     level = (paper.access_level or "PUBLIC").upper()
     user_role = (current_user.role or "student").lower() if current_user else "guest"
 
+    if level == "CAMPUS_ONLY" and not current_user:
+        raise HTTPException(status_code=401, detail="Sign in required: Campus-only documents require an authenticated account.")
     if level == "RESTRICTED" and user_role not in ["faculty", "librarian", "admin"]:
         raise HTTPException(status_code=403, detail="Access Restricted: This document requires faculty or librarian clearance.")
     if level == "METADATA_ONLY":

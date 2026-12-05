@@ -23,7 +23,12 @@ elif DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine_kwargs = {"connect_args": connect_args}
+_sql_echo_env = os.getenv("SQL_ECHO", "true").lower()
+if _sql_echo_env == "debug":
+    sql_echo = "debug"
+else:
+    sql_echo = _sql_echo_env in ("1", "true", "yes")
+engine_kwargs = {"connect_args": connect_args, "echo": sql_echo}
 
 if not DATABASE_URL.startswith("sqlite"):
     engine_kwargs.update({
