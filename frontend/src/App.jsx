@@ -50,6 +50,16 @@ export default function App() {
     localStorage.setItem('libra_theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    const onAuthExpired = () => {
+      setUser(null);
+      setSavedPaperIds(new Set());
+      setIsAuthOpen(true);
+    };
+    window.addEventListener('libra:auth-expired', onAuthExpired);
+    return () => window.removeEventListener('libra:auth-expired', onAuthExpired);
+  }, []);
+
   const refreshSavedIds = useCallback(async (activeUser) => {
     if (!activeUser) {
       setSavedPaperIds(new Set());

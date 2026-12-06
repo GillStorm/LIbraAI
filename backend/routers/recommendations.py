@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 from database import get_db
 from routers.auth import get_current_user
-from routers.papers import get_embedder
+from routers.papers import get_embedder, get_embedder_if_ready, is_embedder_warming, tfidf_rank_papers
 import models
 import schemas
 import numpy as np
@@ -125,39 +125,62 @@ def get_recommendations(
 
     # --- B. RESEARCH PAPER RECOMMENDATIONS ---
     # Construct target query vector from either user interests or recently saved papers
-    model = get_embedder()
     target_vec = None
+    query_text_for_fallback = "Deep Learning, Neural Networks and Artificial Intelligence"
     reason_text = "Based on trending deep learning and AI publications."
 
     if interests:
         interest_text = " ".join([f"{i.topic} {i.keywords or ''}" for i in interests])
-        target_vec = model.encode(interest_text).reshape(1, -1)
+        query_text_for_fallback = interest_text
         reason_text = f"Recommended based on your interest in '{interests[0].topic}'."
+        model = get_embedder_if_ready()
+        if model is None and not is_embedder_warming():
+            model = get_embedder()
+        if model is not None:
+            target_vec = model.encode(interest_text).reshape(1, -1)
     elif saved_interactions:
         saved_paper = saved_interactions[0].paper
-        if saved_paper and saved_paper.embedding:
+        if saved_paper and saved_paper.embedding and len(saved_paper.embedding) == 384:
             target_vec = np.array(saved_paper.embedding).reshape(1, -1)
             reason_text = f"Related to your saved paper '{saved_paper.title[:35]}...'."
 
-    if target_vec is None:
-        target_vec = model.encode("Deep Learning, Neural Networks and Artificial Intelligence").reshape(1, -1)
+    if target_vec is None and not interests:
+        model = get_embedder_if_ready()
+        if model is None and not is_embedder_warming():
+            model = get_embedder()
+        if model is not None:
+            target_vec = model.encode(query_text_for_fallback).reshape(1, -1)
 
-    all_papers = db.query(models.ResearchPaper).filter(models.ResearchPaper.embedding.isnot(None)).all()
-    valid_papers = [p for p in all_papers if p.embedding and len(p.embedding) == 384]
+    all_papers = db.query(models.ResearchPaper).all()
 
-    if valid_papers:
-        matrix = np.array([p.embedding for p in valid_papers])
-        sims = cosine_similarity(target_vec, matrix)[0]
-        top_indices = np.argsort(sims)[::-1][:4]
+    if target_vec is not None:
+        valid_papers = [p for p in all_papers if p.embedding and len(p.embedding) == 384]
+        if valid_papers:
+            matrix = np.array([p.embedding for p in valid_papers])
+            sims = cosine_similarity(target_vec, matrix)[0]
+            top_indices = np.argsort(sims)[::-1][:4]
 
-        for idx in top_indices:
-            p = valid_papers[idx]
+            for idx in top_indices:
+                p = valid_papers[idx]
+                recommendations.append({
+                    "target_type": "PAPER",
+                    "item_id": p.id,
+                    "title": p.title,
+                    "description": p.abstract[:180] + "...",
+                    "score": round(float(sims[idx]), 3),
+                    "reason": reason_text,
+                    "extra": {"year": p.year, "doi": p.doi, "access_level": p.access_level}
+                })
+    else:
+        # Fast TF-IDF fallback while 384D embedder warms up in background
+        ranked = tfidf_rank_papers(query_text_for_fallback, all_papers, limit=4)
+        for p, sim_score in ranked:
             recommendations.append({
                 "target_type": "PAPER",
                 "item_id": p.id,
                 "title": p.title,
                 "description": p.abstract[:180] + "...",
-                "score": round(float(sims[idx]), 3),
+                "score": round(sim_score, 3),
                 "reason": reason_text,
                 "extra": {"year": p.year, "doi": p.doi, "access_level": p.access_level}
             })

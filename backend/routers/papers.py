@@ -5,10 +5,12 @@ from datetime import datetime
 import os
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Optional, List
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.feature_extraction.text import TfidfVectorizer
 import fitz # PyMuPDF
 
 from database import get_db, SessionLocal, engine
@@ -21,20 +23,64 @@ router = APIRouter(prefix="/papers", tags=["papers"])
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-# Lazy load model
+# Thread-safe lazy/background model loader
 embedder = None
+_embedder_lock = threading.Lock()
+_embedder_loading = False
+_embedder_failed = False
 
 def get_embedder():
-    global embedder
-    if embedder is None:
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        os.environ["TRANSFORMERS_OFFLINE"] = "1"
-        from sentence_transformers import SentenceTransformer
+    global embedder, _embedder_loading, _embedder_failed
+    if embedder is not None:
+        return embedder
+    with _embedder_lock:
+        if embedder is not None:
+            return embedder
+        _embedder_loading = True
         try:
-            embedder = SentenceTransformer('all-MiniLM-L6-v2', local_files_only=True)
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+            from sentence_transformers import SentenceTransformer
+            try:
+                embedder = SentenceTransformer('all-MiniLM-L6-v2', local_files_only=True)
+            except Exception:
+                embedder = SentenceTransformer('all-MiniLM-L6-v2')
+            _embedder_failed = False
         except Exception:
-            embedder = SentenceTransformer('all-MiniLM-L6-v2')
+            _embedder_failed = True
+            raise
+        finally:
+            _embedder_loading = False
     return embedder
+
+def get_embedder_if_ready():
+    """Returns the loaded SentenceTransformer immediately if ready, else None."""
+    return embedder
+
+def is_embedder_warming():
+    return _embedder_loading
+
+def ensure_embedder_warming():
+    """Starts background model loading if not already loaded or loading."""
+    if embedder is None and not _embedder_loading and not _embedder_failed:
+        threading.Thread(target=lambda: _safe_warm(), daemon=True).start()
+
+def _safe_warm():
+    try:
+        get_embedder()
+    except Exception:
+        pass
+
+def tfidf_rank_papers(query_text: str, papers_list: list, limit: int = 8):
+    """Fast (<30ms) TF-IDF cosine similarity fallback while 384D model warms up."""
+    if not papers_list or not query_text.strip():
+        return []
+    docs = [f"{p.title or ''} {p.abstract or ''}" for p in papers_list]
+    vectorizer = TfidfVectorizer(stop_words="english", max_features=5000)
+    tfidf_matrix = vectorizer.fit_transform(docs + [query_text])
+    sims = cosine_similarity(tfidf_matrix[-1], tfidf_matrix[:-1])[0]
+    top_indices = np.argsort(sims)[::-1][:limit]
+    return [(papers_list[idx], float(sims[idx])) for idx in top_indices if sims[idx] > 0.01]
 
 def process_document_task(paper_id: int, file_path: str):
     """Background worker to extract text, summary, keywords, and generate embeddings."""
@@ -154,7 +200,26 @@ def semantic_search(
     if not query.strip():
         return []
 
-    model = get_embedder()
+    model = get_embedder_if_ready()
+    if model is None:
+        if is_embedder_warming():
+            # Fast TF-IDF fallback while SentenceTransformer warms up in background
+            paper_query = db.query(models.ResearchPaper).options(
+                selectinload(models.ResearchPaper.document_metadata),
+                selectinload(models.ResearchPaper.processing),
+                selectinload(models.ResearchPaper.topics)
+            )
+            if year_min:
+                paper_query = paper_query.filter(models.ResearchPaper.year >= year_min)
+            if domain_id:
+                paper_query = paper_query.filter(models.ResearchPaper.domain_id == domain_id)
+            ranked = tfidf_rank_papers(query, paper_query.all(), limit=limit)
+            return [
+                {"paper": p, "similarity_score": round(score, 4)}
+                for p, score in ranked
+            ]
+        model = get_embedder()
+
     query_vector = model.encode(query).reshape(1, -1)
 
     # Check dialect for PostgreSQL pgvector native query
@@ -186,7 +251,11 @@ def semantic_search(
             pass
 
     # SQLite fallback: in-memory cosine similarity on stored JSON embeddings
-    paper_query = db.query(models.ResearchPaper).filter(models.ResearchPaper.embedding.isnot(None))
+    paper_query = db.query(models.ResearchPaper).options(
+        selectinload(models.ResearchPaper.document_metadata),
+        selectinload(models.ResearchPaper.processing),
+        selectinload(models.ResearchPaper.topics)
+    ).filter(models.ResearchPaper.embedding.isnot(None))
     if year_min:
         paper_query = paper_query.filter(models.ResearchPaper.year >= year_min)
     if domain_id:

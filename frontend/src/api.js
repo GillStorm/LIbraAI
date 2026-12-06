@@ -33,10 +33,25 @@ async function apiRequest(endpoint, options = {}) {
         ...(options.headers || {})
     };
 
-    const response = await fetch(`${API_URL}${endpoint}`, {
-        ...options,
-        headers
-    });
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs || 30000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let response;
+    try {
+        response = await fetch(`${API_URL}${endpoint}`, {
+            ...options,
+            headers,
+            signal: options.signal || controller.signal
+        });
+    } catch (networkErr) {
+        clearTimeout(timer);
+        if (networkErr.name === 'AbortError') {
+            throw new Error(`Request to ${endpoint} timed out after ${timeoutMs / 1000}s. Please try again.`);
+        }
+        throw new Error(`Cannot reach the LibraAI backend at ${API_URL}. Verify the FastAPI server is running.`);
+    }
+    clearTimeout(timer);
 
     if (!response.ok) {
         let errorMsg = `Request failed (${response.status})`;
@@ -45,6 +60,11 @@ async function apiRequest(endpoint, options = {}) {
             errorMsg = errData.detail || errData.message || errorMsg;
         } catch {
             // Ignore JSON parse error on non-json error responses
+        }
+        if (response.status === 401) {
+            clearAuthSession();
+            window.dispatchEvent(new CustomEvent('libra:auth-expired'));
+            errorMsg = 'Your session has expired. Please sign in again.';
         }
         const err = new Error(errorMsg);
         err.status = response.status;
