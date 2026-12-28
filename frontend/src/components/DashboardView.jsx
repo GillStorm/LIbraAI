@@ -94,7 +94,8 @@ export default function DashboardView({
   }, [user]);
 
   useEffect(() => {
-    loadData();
+    const t = setTimeout(() => { loadData(); }, 0);
+    return () => clearTimeout(t);
   }, [loadData]);
 
   const handleConfirmReturn = async () => {

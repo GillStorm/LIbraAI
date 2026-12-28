@@ -362,3 +362,176 @@ export const deleteUserInterest = async (interestId) => {
 
 // ================= ANALYTICS =================
 export const getAnalyticsSummary = async () => apiRequest('/analytics/summary');
+export const getDomainAnalytics = async () => apiRequest('/analytics/domains');
+
+// ================= KNOWLEDGE DOMAINS (MILESTONES 3–5) =================
+export const getKnowledgeDomains = async (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.search) query.append('search', params.search);
+    if (params.sort) query.append('sort', params.sort);
+    if (params.include_inactive) query.append('include_inactive', 'true');
+    const qs = query.toString();
+    return apiRequest(`/domains/${qs ? `?${qs}` : ''}`);
+};
+
+export const getKnowledgeDomainDetail = async (domainId, params = {}) => {
+    const query = new URLSearchParams();
+    if (params.approved_only) query.append('approved_only', 'true');
+    if (params.include_rejected) query.append('include_rejected', 'true');
+    const qs = query.toString();
+    return apiRequest(`/domains/${domainId}${qs ? `?${qs}` : ''}`);
+};
+
+export const createKnowledgeDomain = async (payload) => {
+    return apiRequest('/domains/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const updateKnowledgeDomain = async (domainId, payload) => {
+    return apiRequest(`/domains/${domainId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const archiveKnowledgeDomain = async (domainId) => {
+    return apiRequest(`/domains/${domainId}`, { method: 'DELETE' });
+};
+
+export const getDomainReviewQueue = async (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.review_status) query.append('review_status', params.review_status);
+    if (params.domain_id) query.append('domain_id', params.domain_id);
+    if (params.resource_type) query.append('resource_type', params.resource_type);
+    if (params.limit) query.append('limit', params.limit);
+    const qs = query.toString();
+    return apiRequest(`/domains/admin/review-queue${qs ? `?${qs}` : ''}`);
+};
+
+export const assignBookToDomain = async (domainId, payload) => {
+    return apiRequest(`/domains/${domainId}/books`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const updateBookDomainMapping = async (domainId, bookId, payload) => {
+    return apiRequest(`/domains/${domainId}/books/${bookId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const removeBookFromDomain = async (domainId, bookId) => {
+    return apiRequest(`/domains/${domainId}/books/${bookId}`, { method: 'DELETE' });
+};
+
+export const assignPaperToDomain = async (domainId, payload) => {
+    return apiRequest(`/domains/${domainId}/papers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const updatePaperDomainMapping = async (domainId, paperId, payload) => {
+    return apiRequest(`/domains/${domainId}/papers/${paperId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+export const removePaperFromDomain = async (domainId, paperId) => {
+    return apiRequest(`/domains/${domainId}/papers/${paperId}`, { method: 'DELETE' });
+};
+
+export const getDomainsForBook = async (bookId) => apiRequest(`/domains/by-book/${bookId}`);
+export const getDomainsForPaper = async (paperId) => apiRequest(`/domains/by-paper/${paperId}`);
+
+// ================= UNIFIED DISCOVERY & ADVANCED (MILESTONES 6 & 9) =================
+export const unifiedSearch = async (query, filters = {}) => {
+    const params = new URLSearchParams();
+    params.append('query', query);
+    if (filters.domain_id) params.append('domain_id', filters.domain_id);
+    if (filters.resource_type) params.append('resource_type', filters.resource_type);
+    if (filters.year) params.append('year', filters.year);
+    if (filters.year_min) params.append('year_min', filters.year_min);
+    params.append('page', filters.page || 1);
+    params.append('page_size', filters.page_size || 12);
+    return apiRequest(`/discovery/search?${params.toString()}`);
+};
+
+export const getSearchHistory = async (limit = 15) => apiRequest(`/discovery/search-history?limit=${limit}`);
+
+export const comparePapers = async (paperA, paperB) => {
+    return apiRequest(`/discovery/compare?paper_a=${paperA}&paper_b=${paperB}`);
+};
+
+export const getKnowledgeGraph = async (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.domain_id) query.append('domain_id', params.domain_id);
+    if (params.max_papers) query.append('max_papers', params.max_papers);
+    const qs = query.toString();
+    return apiRequest(`/discovery/graph${qs ? `?${qs}` : ''}`);
+};
+
+export const askResearchAssistant = async (payload) => {
+    return apiRequest('/discovery/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+};
+
+// ================= AI KNOWLEDGE PATHWAYS (MILESTONE 7) =================
+export const getPathways = async (domainId = null) => {
+    const qs = domainId ? `?domain_id=${domainId}` : '';
+    return apiRequest(`/pathways/${qs}`);
+};
+
+export const getDomainPathway = async (domainId) => apiRequest(`/pathways/domain/${domainId}`);
+export const getMyPathways = async () => apiRequest('/pathways/my');
+export const getPathwayDetail = async (pathwayId) => apiRequest(`/pathways/${pathwayId}`);
+
+export const savePathway = async (pathwayId) => {
+    return apiRequest(`/pathways/${pathwayId}/save`, { method: 'POST' });
+};
+
+export const unsavePathway = async (pathwayId) => {
+    return apiRequest(`/pathways/${pathwayId}/save`, { method: 'DELETE' });
+};
+
+export const setPathwayStepCompleted = async (pathwayId, stepId, completed = true) => {
+    return apiRequest(`/pathways/${pathwayId}/steps/${stepId}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ completed })
+    });
+};
+
+// ================= DOMAIN PREFERENCES & UNIFIED RECS (MILESTONE 8) =================
+export const getDomainPreferences = async () => apiRequest('/recommendations/domain-preferences');
+
+export const addDomainPreference = async (domainId) => {
+    return apiRequest('/recommendations/domain-preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain_id: domainId })
+    });
+};
+
+export const deleteDomainPreference = async (domainId) => {
+    return apiRequest(`/recommendations/domain-preferences/${domainId}`, { method: 'DELETE' });
+};
+
+export const getUnifiedRecommendations = async (domainId = null) => {
+    const qs = domainId ? `?domain_id=${domainId}` : '';
+    return apiRequest(`/recommendations/unified${qs}`);
+};

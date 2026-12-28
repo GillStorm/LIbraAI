@@ -6,11 +6,13 @@ import {
   CreditCard,
   Users,
   BarChart3,
+  Compass,
   Edit3,
   Trash2,
   Plus
 } from 'lucide-react';
 import PageHeader from './ui/PageHeader';
+import AdminDomainsPanel from './AdminDomainsPanel';
 import StatusBadge from './ui/StatusBadge';
 import StatTile from './ui/StatTile';
 import Modal from './ui/Modal';
@@ -123,7 +125,8 @@ export default function AdminDeskView() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    const t = setTimeout(() => { loadData(); }, 0);
+    return () => clearTimeout(t);
   }, [loadData]);
 
   const handleCreateBook = async (e) => {
@@ -232,6 +235,7 @@ export default function AdminDeskView() {
     { id: 'circulation', label: 'Circulation & Holds', count: loans.length, icon: ClipboardList },
     { id: 'fines', label: 'Fines Ledger', count: fines.filter((f) => f.status === 'UNPAID').length, icon: CreditCard },
     { id: 'users', label: 'Member Directory', count: usersList.length, icon: Users },
+    { id: 'domains', label: 'Domains & Analytics', icon: Compass },
     { id: 'reporting', label: 'Reporting', icon: BarChart3 }
   ];
 
@@ -823,6 +827,9 @@ export default function AdminDeskView() {
               )}
             </section>
           )}
+
+          {/* ================= TAB 4B: DOMAINS & REVIEW (M3-M5 & M9D) ================= */}
+          {activeTab === 'domains' && <AdminDomainsPanel />}
 
           {/* ================= TAB 5: LIBRARY REPORTING ================= */}
           {activeTab === 'reporting' && analytics && (

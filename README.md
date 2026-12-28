@@ -27,25 +27,36 @@ LibraAI is a full-stack, enterprise-grade academic library circulation and AI re
   - Bookmarked and viewed publications.
   - Every recommendation includes an explainable reason (e.g. *"Recommended because you borrowed books in Database Systems"*).
 
-### 4. Role-Aware Glassmorphism UI
-- **Student Portal**: Active loans countdown, return action, active reservations, outstanding fines payment, bookmarks, and personalized AI recommendations.
+### 4. Domain-Based Academic Knowledge Discovery (v2.0)
+- **Explore Domains & `/domains/:domainId`**: Connects physical library books and research papers across 13 active academic domains (12 initial taxonomy domains + extensible custom domains such as *Algorithms & Complexity*), with real database counts, review states, related topics, and cross-domain links.
+- **Unified 384D Semantic Search (`GET /discovery/search`)**: Searches both books (shared `book_embeddings`) and research papers together in one cosine-similarity vector space (`all-MiniLM-L6-v2`), with domain/type/year filters, pagination, search history logging, and an explicit similarity-vs-quality disclaimer. Legacy `GET /papers/search` remains fully supported.
+- **AI Knowledge Pathways (`/pathways`)**: Rule-based domain learning sequences (books → overview/survey papers → earlier papers → recent/semantically close research) with save, step completion, and resume tracking.
+- **Domain-Aware Recommendations**: Combines declared interests, borrowing history, saved/viewed papers, search history, and preferred domains with transparent explanations (no collaborative filtering or synthetic activity).
+- **Advanced Discovery Tools**: Extractive paper comparison (`GET /discovery/compare`), database-backed knowledge graph (`GET /discovery/graph`), RBAC-aware research assistant (`POST /discovery/assistant` — extractive retrieval by default, grounded RAG when `GEMINI_API_KEY` or `OPENAI_API_KEY` is configured), and live domain analytics (`GET /analytics/domains`).
+- **Librarian Domains & Review Console**: Create/archive domains, review/approve/reject automated classifications, and manually assign unmapped resources.
+
+### 5. Role-Aware Academic UI
+- **Light-First Academic Design System**: Deep navy, warm ivory, white surfaces, restrained teal accents, plus an optional dark-mode toggle.
+- **Student Portal**: Active loans countdown, return action, active reservations, outstanding fines payment, bookmarks, saved learning pathways, and personalized recommendations.
 - **Faculty Portal**: Research repository exploration, document downloads, saved papers, and research topic monitoring.
-- **Librarian / Admin Desk**: Add new titles, register physical copies, circulation ledger, overdue tracking with projected fines, reservations queue, and library analytics.
+- **Librarian / Admin Desk**: Book CRUD, physical copies, circulation ledger, overdue tracking, reservations queue, member directory, domain classification review, and live analytics.
 
 ---
 
 ## 🏗️ Architecture & Database Design
 
-### Relational Schema (23 Tables & Views)
+### Relational Schema (33 Tables, 3 Views, 1 Trigger)
 - **Core Entities**: `users`, `roles`, `categories`, `authors`, `books`, `book_copies`, `borrow_transactions`, `fines`, `reservations`.
 - **Research Entities**: `research_papers`, `research_domains`, `research_topics`, `paper_authors`, `paper_topics`, `documents`, `document_metadata`, `access_controls`, `document_processing`, `paper_interactions`.
-- **AI & Analytics**: `user_interests`, `recommendations`, `research_projects`.
+- **Domain Discovery, AI & Pathways**: `knowledge_domains`, `book_domains`, `paper_domains`, `book_embeddings`, `search_history`, `learning_pathways`, `pathway_steps`, `user_pathways`, `user_pathway_progress`, `user_domain_preferences`, `user_interests`, `recommendations`, `research_projects`.
 - **SQL Views**: `vw_available_books`, `vw_student_activity`, `vw_research_trends`.
-- **SQL Trigger**: `trg_update_availability_on_return` (automatically marks copy as available upon return date update).
+- **SQL Trigger**: `trg_update_availability_on_return` (marks copy `available = 1, status = 'AVAILABLE'` on return).
+- **Migrations**: Versioned Alembic baseline (`backend/alembic/`, `0001_baseline_libraai`) plus idempotent additive scripts (`migrate_domain_schema.py`, `migrate_discovery_schema.py`, `domain_seed.py`, `book_embeddings.py`).
 
-### Dual-Database Compatibility
-- **SQLite Development**: Runs instantly via `backend/libraai.db` with in-memory cosine similarity and JSON array embeddings.
-- **PostgreSQL + pgvector**: Connect to PostgreSQL with native `VECTOR(384)` type, cosine distance operator `<=>`, and HNSW indexing (`idx_research_papers_embedding_hnsw`).
+### Dual-Database Compatibility & Deployment Prep
+- **SQLite Development**: Runs via `backend/libraai.db` with in-memory cosine similarity and JSON array embeddings.
+- **PostgreSQL + pgvector (Neon)**: Native `VECTOR(384)`, cosine distance `<=>`, and HNSW indexes on both `research_papers.embedding` and `book_embeddings.embedding`.
+- **Cloud Storage Ready**: Pluggable `backend/storage.py` (local disk in dev, Cloudflare R2 upload + presigned downloads + in-memory PDF extraction in production). See `DEPLOYMENT.md`.
 
 ---
 

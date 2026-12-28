@@ -46,7 +46,8 @@ export default function ResearchRepositoryView({
   }, []);
 
   useEffect(() => {
-    loadCorpus();
+    const t = setTimeout(() => { loadCorpus(); }, 0);
+    return () => clearTimeout(t);
   }, [loadCorpus]);
 
   const availableYears = useMemo(() => {

@@ -11,6 +11,7 @@ from typing import Optional, List
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.feature_extraction.text import TfidfVectorizer
+from collections import Counter
 import fitz # PyMuPDF
 
 from database import get_db, SessionLocal, engine
@@ -20,7 +21,8 @@ import schemas
 
 router = APIRouter(prefix="/papers", tags=["papers"])
 
-UPLOAD_DIR = Path("uploads")
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+UPLOAD_DIR = BACKEND_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Thread-safe lazy/background model loader
@@ -83,46 +85,98 @@ def tfidf_rank_papers(query_text: str, papers_list: list, limit: int = 8):
     return [(papers_list[idx], float(sims[idx])) for idx in top_indices if sims[idx] > 0.01]
 
 def process_document_task(paper_id: int, file_path: str):
-    """Background worker to extract text, summary, keywords, and generate embeddings."""
+    """Background worker to extract text, deterministic keywords, embeddings, and reviewable domain mappings."""
     db = SessionLocal()
     try:
-        doc = fitz.open(file_path)
+        from storage import get_pdf_bytes, parse_r2_uri
+        if parse_r2_uri(file_path):
+            raw_bytes = get_pdf_bytes(file_path)
+            if not raw_bytes:
+                raise FileNotFoundError(f"PDF object not found in storage: {file_path}")
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        else:
+            raw_bytes = get_pdf_bytes(file_path)
+            if raw_bytes is not None:
+                doc = fitz.open(stream=raw_bytes, filetype="pdf")
+            else:
+                doc = fitz.open(file_path)
+
         full_text = ""
         for page_idx, page in enumerate(doc):
             full_text += page.get_text()
             if len(full_text) > 8000 or page_idx >= 5:
                 break
-        
+        doc.close()
+
         abstract_chunk = full_text[:2500].strip()
-        
-        # Simple heuristic keyword extraction
+
+        # Deterministic frequency-ranked keyword extraction
         words = re.findall(r'[a-zA-Z]{4,}', abstract_chunk.lower())
-        stopwords = {"this", "that", "with", "from", "have", "were", "using", "their", "which", "paper", "presents", "proposed", "model", "results"}
-        keywords = [w for w in set(words) if w not in stopwords][:10]
+        stopwords = {
+            "this", "that", "with", "from", "have", "were", "using", "their",
+            "which", "paper", "presents", "proposed", "model", "results",
+            "also", "been", "into", "more", "such", "than", "then", "these",
+            "they", "used", "when", "where", "while", "will", "about", "between",
+            "based", "method", "methods", "approach", "data", "study", "show",
+            "shows", "table", "figure", "section", "however", "therefore",
+        }
+        filtered_words = [w for w in words if w not in stopwords]
+        keywords = [w for w, _ in Counter(filtered_words).most_common(10)]
 
         # Generate embedding
         model = get_embedder()
-        embedding = model.encode(abstract_chunk[:2000]).tolist()
+        embedding = model.encode(abstract_chunk[:2000]).tolist() if abstract_chunk else None
 
         paper = db.query(models.ResearchPaper).filter(models.ResearchPaper.id == paper_id).first()
+        matched_topics = []
         if paper:
-            paper.embedding = embedding
+            if embedding is not None:
+                paper.embedding = embedding
             if not paper.abstract or len(paper.abstract) < 20:
-                paper.abstract = abstract_chunk[:500] + "..."
+                paper.abstract = abstract_chunk[:500] + "..." if abstract_chunk else paper.abstract
 
-            # Create or update DocumentMetadata
+            # Run deterministic rule-based domain classification (never blindly hardcode AI/DL!)
+            try:
+                from domain_seed import classify_paper, seed_knowledge_domains
+                accepted_domains, _ = classify_paper(paper)
+                if accepted_domains:
+                    matched_topics = [m["domain_name"] for m in accepted_domains]
+                    domain_map, _ = seed_knowledge_domains(db, dry_run=False)
+                    for m in accepted_domains:
+                        dom = domain_map.get(m["domain_name"])
+                        if not dom or dom.domain_id is None:
+                            continue
+                        exists = db.query(models.PaperDomain).filter_by(
+                            paper_id=paper.id, domain_id=dom.domain_id
+                        ).first()
+                        if not exists:
+                            db.add(
+                                models.PaperDomain(
+                                    paper_id=paper.id,
+                                    domain_id=dom.domain_id,
+                                    relevance_score=m["score"],
+                                    assignment_source=m["source"],
+                                    review_status="PENDING_REVIEW",
+                                )
+                            )
+            except Exception:
+                # Non-fatal: admin can review/map manually if taxonomy tables are absent
+                pass
+
+            # Create or update DocumentMetadata honestly
             meta = db.query(models.DocumentMetadata).filter(models.DocumentMetadata.paper_id == paper_id).first()
             if not meta:
                 meta = models.DocumentMetadata(
                     paper_id=paper_id,
                     keywords=keywords,
-                    topics=["Deep Learning", "Artificial Intelligence"],
-                    nlp_summary=abstract_chunk[:600]
+                    topics=matched_topics,
+                    nlp_summary=abstract_chunk[:600] if abstract_chunk else None
                 )
                 db.add(meta)
             else:
                 meta.keywords = keywords
-                meta.nlp_summary = abstract_chunk[:600]
+                meta.topics = matched_topics
+                meta.nlp_summary = abstract_chunk[:600] if abstract_chunk else None
 
         processing = db.query(models.DocumentProcessing).filter(models.DocumentProcessing.paper_id == paper_id).first()
         if processing:
@@ -334,7 +388,7 @@ def get_paper_detail(
         all_other = db.query(models.ResearchPaper).filter(
             models.ResearchPaper.id != paper.id,
             models.ResearchPaper.embedding.isnot(None)
-        ).limit(100).all()
+        ).all()
 
         if all_other:
             target_vec = np.array(paper.embedding).reshape(1, -1)
@@ -455,8 +509,28 @@ def download_paper(
     if level == "METADATA_ONLY":
         raise HTTPException(status_code=403, detail="Document Access: Full text file is restricted to metadata-only viewing.")
 
-    if not paper.document_url or not os.path.exists(paper.document_url):
-        # If it's a web/arXiv URL, redirect or return URL
+    from storage import parse_r2_uri, generate_presigned_url, resolve_local_pdf
+
+    # Handle Cloudflare R2 presigned download
+    if parse_r2_uri(paper.document_url):
+        try:
+            presigned = generate_presigned_url(paper.document_url, expires_in=300)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Unable to generate object storage download URL: {exc}")
+        if current_user:
+            db.add(models.PaperInteraction(
+                user_id=current_user.id,
+                paper_id=paper.id,
+                interaction_type="DOWNLOAD",
+                timestamp=datetime.utcnow()
+            ))
+            db.commit()
+        return {"document_url": presigned}
+
+    resolved_path = resolve_local_pdf(paper.document_url)
+
+    if not resolved_path:
+        # If it's a web/arXiv URL, return URL
         if paper.document_url and paper.document_url.startswith("http"):
             return {"document_url": paper.document_url}
         raise HTTPException(status_code=404, detail="Physical document file not found on server storage.")
@@ -472,8 +546,8 @@ def download_paper(
         db.commit()
 
     return FileResponse(
-        path=paper.document_url,
-        filename=os.path.basename(paper.document_url),
+        path=str(resolved_path),
+        filename=resolved_path.name,
         media_type="application/pdf"
     )
 
@@ -499,11 +573,10 @@ async def upload_paper(
     if len(content) > 25 * 1024 * 1024: # 25 MB limit
         raise HTTPException(status_code=400, detail="File size exceeds maximum allowed limit of 25MB.")
 
-    # Save to disk
+    # Save via pluggable storage adapter (local default; Cloudflare R2 when configured)
     clean_filename = f"{int(datetime.utcnow().timestamp())}_{re.sub(r'[^a-zA-Z0-9_.-]', '_', file.filename)}"
-    file_path = UPLOAD_DIR / clean_filename
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
+    from storage import save_pdf
+    stored_url = save_pdf(clean_filename, content)
 
     paper_year = year or datetime.utcnow().year
     paper = models.ResearchPaper(
@@ -513,7 +586,7 @@ async def upload_paper(
         doi=doi,
         access_level=access_level or "PUBLIC",
         uploaded_by=current_user.id,
-        document_url=file_path.as_posix()
+        document_url=stored_url
     )
     db.add(paper)
     db.commit()
@@ -523,7 +596,7 @@ async def upload_paper(
     doc_record = models.Document(
         paper_id=paper.id,
         title=title,
-        file_path=file_path.as_posix(),
+        file_path=stored_url,
         file_type="pdf",
         file_size=len(content),
         access_level=access_level or "PUBLIC"
@@ -539,7 +612,7 @@ async def upload_paper(
     db.commit()
 
     # Launch background extraction & vector embedding
-    background_tasks.add_task(process_document_task, paper.id, file_path.as_posix())
+    background_tasks.add_task(process_document_task, paper.id, stored_url)
 
     return {
         "message": "Paper uploaded successfully. Background text extraction and vector embedding initiated.",

@@ -134,7 +134,6 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                   >
                     <option value="student">Student</option>
                     <option value="faculty">Faculty / Researcher</option>
-                    <option value="librarian">Librarian</option>
                   </select>
                 </div>
 

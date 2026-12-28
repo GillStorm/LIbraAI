@@ -15,6 +15,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 SECRET_KEY = os.getenv("SECRET_KEY", "supersecretkey")
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+ALLOW_PRIVILEGED_REGISTRATION = os.getenv("ALLOW_PRIVILEGED_REGISTRATION", "false").lower() in ("1", "true", "yes")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
@@ -86,12 +87,21 @@ def register(user: schemas.UserCreate, db: Session = Depends(get_db)):
     if db_user:
         raise HTTPException(status_code=400, detail="Email already registered")
     
+    requested_role = (user.role or "student").strip().lower()
+    if requested_role not in ("student", "faculty", "librarian", "admin"):
+        raise HTTPException(status_code=400, detail="Invalid role specified")
+    if requested_role in ("librarian", "admin") and not ALLOW_PRIVILEGED_REGISTRATION:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-registration is limited to student and faculty accounts. Contact an administrator for staff privileges.",
+        )
+
     hashed_password = get_password_hash(user.password)
     new_user = models.User(
         email=user.email,
         name=user.name,
         hashed_password=hashed_password,
-        role=user.role or "student",
+        role=requested_role,
         department=user.department,
         phone=user.phone,
         status="active"

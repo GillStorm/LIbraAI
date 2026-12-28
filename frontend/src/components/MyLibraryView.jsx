@@ -73,7 +73,8 @@ export default function MyLibraryView({ user, onOpenPaperDetail, onSavedChanged 
   }, []);
 
   useEffect(() => {
-    loadAll();
+    const t = setTimeout(() => { loadAll(); }, 0);
+    return () => clearTimeout(t);
   }, [loadAll]);
 
   const executeConfirmedAction = async () => {

@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { BookOpen, Check, Bookmark } from 'lucide-react';
 import Modal from './ui/Modal';
 import StatusBadge from './ui/StatusBadge';
 import { LoadingState } from './ui/StateFeedback';
+import { getDomainsForBook } from '../api';
 
 export default function BookDetailModal({
   book,
@@ -12,6 +13,17 @@ export default function BookDetailModal({
   onReserve,
   busy = false
 }) {
+  const [domainsByBook, setDomainsByBook] = useState({ bookId: null, items: [] });
+  useEffect(() => {
+    let cancelled = false;
+    if (!book?.id) return;
+    getDomainsForBook(book.id)
+      .then((res) => { if (!cancelled) setDomainsByBook({ bookId: book.id, items: res || [] }); })
+      .catch(() => { if (!cancelled) setDomainsByBook({ bookId: book.id, items: [] }); });
+    return () => { cancelled = true; };
+  }, [book?.id]);
+  const domains = book?.id && domainsByBook.bookId === book.id ? domainsByBook.items : [];
+
   const isOpen = Boolean(book) || loading;
   const hasAvailable = (book?.available_copies_count ?? 0) > 0;
 
@@ -33,6 +45,9 @@ export default function BookDetailModal({
               label={`${book.available_copies_count} of ${book.total_copies_count} Copies Available`}
             />
             {book.category?.name && <StatusBadge status="CATEGORY" tone="neutral" label={book.category.name} />}
+            {domains.map((dm) => (
+              <StatusBadge key={dm.domain_id} status="DOMAIN" tone="ai" label={dm.domain_name} />
+            ))}
           </div>
         ) : null
       }

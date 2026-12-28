@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Boolean, ForeignKey, DateTime, Float, Table, JSON, Text, CheckConstraint, UniqueConstraint
+    Column, Integer, String, Boolean, ForeignKey, DateTime, Float, Table, JSON, Text, CheckConstraint, UniqueConstraint, Index
 )
 from sqlalchemy.orm import declarative_base, relationship
 from sqlalchemy.types import TypeDecorator
@@ -122,6 +122,8 @@ class Book(Base):
     copies = relationship("BookCopy", back_populates="book", cascade="all, delete-orphan")
     reservations = relationship("Reservation", back_populates="book", cascade="all, delete-orphan")
     recommendations = relationship("Recommendation", back_populates="book")
+    domain_links = relationship("BookDomain", back_populates="book", cascade="all, delete-orphan")
+    knowledge_domains = relationship("KnowledgeDomain", secondary="book_domains", viewonly=True)
 
 
 class BookCopy(Base):
@@ -245,6 +247,8 @@ class ResearchPaper(Base):
     access_controls = relationship("AccessControl", back_populates="paper", cascade="all, delete-orphan")
     interactions = relationship("PaperInteraction", back_populates="paper", cascade="all, delete-orphan")
     recommendations = relationship("Recommendation", back_populates="paper")
+    domain_links = relationship("PaperDomain", back_populates="paper", cascade="all, delete-orphan")
+    knowledge_domains = relationship("KnowledgeDomain", secondary="paper_domains", viewonly=True)
 
     @property
     def keywords(self):
@@ -375,3 +379,215 @@ class ResearchProject(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     lead_user = relationship("User", back_populates="led_projects")
+
+
+# ================= KNOWLEDGE DOMAIN MANAGEMENT (ADDITIVE) =================
+class KnowledgeDomain(Base):
+    """Academic knowledge domain connecting both books and research papers.
+
+    Coexists with existing Category (book classification) and
+    ResearchDomain / ResearchTopic (existing research repository taxonomy).
+    """
+    __tablename__ = "knowledge_domains"
+
+    domain_id = Column(Integer, primary_key=True, index=True)
+    domain_name = Column(String(120), unique=True, index=True, nullable=False)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    status = Column(String(20), default="ACTIVE", nullable=False, index=True)
+
+    book_links = relationship("BookDomain", back_populates="domain", cascade="all, delete-orphan")
+    paper_links = relationship("PaperDomain", back_populates="domain", cascade="all, delete-orphan")
+    books = relationship("Book", secondary="book_domains", viewonly=True)
+    papers = relationship("ResearchPaper", secondary="paper_domains", viewonly=True)
+
+    __table_args__ = (
+        CheckConstraint("length(trim(domain_name)) > 0", name="ck_knowledge_domains_name_nonempty"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE', 'ARCHIVED')", name="ck_knowledge_domains_status"),
+    )
+
+
+class BookDomain(Base):
+    """Many-to-many association between books and knowledge domains."""
+    __tablename__ = "book_domains"
+
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    domain_id = Column(Integer, ForeignKey("knowledge_domains.domain_id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    relevance_score = Column(Float, nullable=False, default=1.0)
+    assignment_source = Column(String(30), nullable=False, default="RULE")
+    review_status = Column(String(20), nullable=False, default="PENDING_REVIEW")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    book = relationship("Book", back_populates="domain_links")
+    domain = relationship("KnowledgeDomain", back_populates="book_links")
+
+    __table_args__ = (
+        CheckConstraint("relevance_score >= 0.0 AND relevance_score <= 1.0", name="ck_book_domains_relevance_range"),
+        CheckConstraint("assignment_source IN ('RULE', 'TOPIC', 'CATEGORY', 'AI', 'ADMIN')", name="ck_book_domains_source"),
+        CheckConstraint("review_status IN ('PENDING_REVIEW', 'APPROVED', 'REJECTED')", name="ck_book_domains_review_status"),
+        Index("idx_book_domains_domain_id", "domain_id"),
+        Index("idx_book_domains_review_status", "review_status"),
+    )
+
+
+class PaperDomain(Base):
+    """Many-to-many association between research papers and knowledge domains."""
+    __tablename__ = "paper_domains"
+
+    paper_id = Column(Integer, ForeignKey("research_papers.id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    domain_id = Column(Integer, ForeignKey("knowledge_domains.domain_id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    relevance_score = Column(Float, nullable=False, default=1.0)
+    assignment_source = Column(String(30), nullable=False, default="RULE")
+    review_status = Column(String(20), nullable=False, default="PENDING_REVIEW")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    paper = relationship("ResearchPaper", back_populates="domain_links")
+    domain = relationship("KnowledgeDomain", back_populates="paper_links")
+
+    __table_args__ = (
+        CheckConstraint("relevance_score >= 0.0 AND relevance_score <= 1.0", name="ck_paper_domains_relevance_range"),
+        CheckConstraint("assignment_source IN ('RULE', 'TOPIC', 'CATEGORY', 'AI', 'ADMIN')", name="ck_paper_domains_source"),
+        CheckConstraint("review_status IN ('PENDING_REVIEW', 'APPROVED', 'REJECTED')", name="ck_paper_domains_review_status"),
+        Index("idx_paper_domains_domain_id", "domain_id"),
+        Index("idx_paper_domains_review_status", "review_status"),
+    )
+
+
+# ================= UNIFIED DISCOVERY & BOOK EMBEDDINGS (MILESTONE 6) =================
+class BookEmbedding(Base):
+    """Stores 384D dense embeddings for books without modifying the books table."""
+    __tablename__ = "book_embeddings"
+
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    embedding = Column(VectorType(384), nullable=False)
+    source_text = Column(Text, nullable=False)
+    metadata_completeness = Column(String(20), nullable=False, default="limited")  # 'full' or 'limited'
+    model_name = Column(String(120), nullable=False, default="all-MiniLM-L6-v2")
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    book = relationship("Book")
+
+    __table_args__ = (
+        CheckConstraint("metadata_completeness IN ('full', 'limited')", name="ck_book_embeddings_completeness"),
+    )
+
+
+class SearchHistory(Base):
+    """Records authenticated discovery searches for transparent recommendation signals."""
+    __tablename__ = "search_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    query = Column(String(500), nullable=False)
+    domain_id = Column(Integer, ForeignKey("knowledge_domains.domain_id", ondelete="SET NULL"), nullable=True)
+    resource_type = Column(String(20), nullable=False, default="ALL")
+    result_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    __table_args__ = (
+        CheckConstraint("resource_type IN ('ALL', 'BOOK', 'PAPER')", name="ck_search_history_resource_type"),
+    )
+
+
+# ================= AI KNOWLEDGE PATHWAYS (MILESTONE 7) =================
+class LearningPathway(Base):
+    """Structured academic learning journey within a knowledge domain."""
+    __tablename__ = "learning_pathways"
+
+    pathway_id = Column(Integer, primary_key=True, index=True)
+    domain_id = Column(Integer, ForeignKey("knowledge_domains.domain_id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    generation_mode = Column(String(30), nullable=False, default="RULE_BASED")
+    is_system = Column(Boolean, default=True, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    domain = relationship("KnowledgeDomain")
+    steps = relationship(
+        "PathwayStep",
+        back_populates="pathway",
+        cascade="all, delete-orphan",
+        order_by="PathwayStep.step_order",
+    )
+
+    __table_args__ = (
+        CheckConstraint("generation_mode IN ('RULE_BASED', 'ADMIN', 'AI_ASSISTED')", name="ck_learning_pathways_mode"),
+    )
+
+
+class PathwayStep(Base):
+    """Ordered resource step within a LearningPathway. Does not claim verified difficulty."""
+    __tablename__ = "pathway_steps"
+
+    step_id = Column(Integer, primary_key=True, index=True)
+    pathway_id = Column(Integer, ForeignKey("learning_pathways.pathway_id", ondelete="CASCADE"), nullable=False, index=True)
+    step_order = Column(Integer, nullable=False)
+    stage_label = Column(String(80), nullable=False)
+    resource_type = Column(String(10), nullable=False)  # 'BOOK' or 'PAPER'
+    book_id = Column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=True)
+    paper_id = Column(Integer, ForeignKey("research_papers.id", ondelete="CASCADE"), nullable=True)
+    rationale = Column(Text, nullable=True)
+    difficulty_verified = Column(Boolean, default=False, nullable=False)
+
+    pathway = relationship("LearningPathway", back_populates="steps")
+    book = relationship("Book")
+    paper = relationship("ResearchPaper")
+
+    __table_args__ = (
+        CheckConstraint(
+            "(resource_type = 'BOOK' AND book_id IS NOT NULL AND paper_id IS NULL) OR "
+            "(resource_type = 'PAPER' AND paper_id IS NOT NULL AND book_id IS NULL)",
+            name="ck_pathway_steps_target",
+        ),
+        UniqueConstraint("pathway_id", "step_order", name="uq_pathway_steps_order"),
+    )
+
+
+class UserPathway(Base):
+    """Tracks pathways saved by a user for resuming progress."""
+    __tablename__ = "user_pathways"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    pathway_id = Column(Integer, ForeignKey("learning_pathways.pathway_id", ondelete="CASCADE"), nullable=False, index=True)
+    saved_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_accessed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    pathway = relationship("LearningPathway")
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "pathway_id", name="uq_user_pathways_user_pathway"),
+    )
+
+
+class UserPathwayProgress(Base):
+    """Per-step completion tracking for a user within a pathway."""
+    __tablename__ = "user_pathway_progress"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    pathway_id = Column(Integer, ForeignKey("learning_pathways.pathway_id", ondelete="CASCADE"), nullable=False, index=True)
+    step_id = Column(Integer, ForeignKey("pathway_steps.step_id", ondelete="CASCADE"), nullable=False, index=True)
+    completed = Column(Boolean, default=True, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "step_id", name="uq_user_pathway_progress_step"),
+    )
+
+
+# ================= DOMAIN PREFERENCES (MILESTONE 8) =================
+class UserDomainPreference(Base):
+    """Explicit academic domains followed by a user to guide recommendations."""
+    __tablename__ = "user_domain_preferences"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    domain_id = Column(Integer, ForeignKey("knowledge_domains.domain_id", ondelete="CASCADE"), primary_key=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    domain = relationship("KnowledgeDomain")
+
+    __table_args__ = (
+        Index("idx_user_domain_prefs_domain_id", "domain_id"),
+    )
