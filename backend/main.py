@@ -3,10 +3,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from database import engine
 import models
+import os
 import threading
 import logging
 
 logger = logging.getLogger("libraai")
+
+# Warn clearly if production runs with the dev fallback JWT secret
+if os.getenv("ENVIRONMENT", "development").lower() == "production" and os.getenv("SECRET_KEY", "supersecretkey") == "supersecretkey":
+    logger.warning("SECURITY WARNING: Default SECRET_KEY is active in production! Set a strong SECRET_KEY env var.")
 
 # Create database tables
 models.Base.metadata.create_all(bind=engine)
@@ -30,10 +35,23 @@ app = FastAPI(
     version="2.0.0",
 )
 
+_cors_raw = os.getenv("CORS_ORIGINS", "")
+if _cors_raw.strip():
+    _allow_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+    _allow_credentials = "*" not in _allow_origins
+else:
+    _allow_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ]
+    _allow_credentials = True
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allow_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -50,7 +68,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         },
     )
 
-from routers import auth, books, papers, circulation, recommendations, analytics
+from routers import auth, books, papers, circulation, recommendations, analytics, domains, discovery, pathways
 
 app.include_router(auth.router)
 app.include_router(books.router)
@@ -58,6 +76,9 @@ app.include_router(papers.router)
 app.include_router(circulation.router)
 app.include_router(recommendations.router)
 app.include_router(analytics.router)
+app.include_router(domains.router)
+app.include_router(discovery.router)
+app.include_router(pathways.router)
 
 @app.get("/")
 def read_root():

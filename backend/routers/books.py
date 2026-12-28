@@ -242,36 +242,15 @@ def update_book_copy(
     db.refresh(copy)
     return copy
 
-# Backward-compatibility endpoint for legacy borrow
+# Backward-compatibility endpoint for legacy borrow (now enforces circulation policies)
 @router.post("/{book_id}/borrow")
 def borrow_book(book_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from datetime import datetime, timedelta
-    copy = db.query(models.BookCopy).filter(
-        models.BookCopy.book_id == book_id, 
-        models.BookCopy.available == True
-    ).first()
-    
-    if not copy:
-        raise HTTPException(status_code=400, detail="No available copies for this book")
-        
-    copy.available = False
-    copy.status = "BORROWED"
-    
-    due = datetime.utcnow() + timedelta(days=14)
-    tx = models.BorrowTransaction(
-        student_id=current_user.id,
-        copy_id=copy.id,
-        borrow_date=datetime.utcnow(),
-        due_date=due,
-        status="BORROWED",
-        fine=0.0
-    )
-    db.add(tx)
-    db.commit()
-    db.refresh(tx)
+    from routers.circulation import issue_book
+    res = issue_book(req=schemas.BorrowRequest(book_id=book_id, due_days=14), current_user=current_user, db=db)
+    tx = db.query(models.BorrowTransaction).filter(models.BorrowTransaction.id == res["transaction_id"]).first()
     return {
         "message": "Book borrowed successfully",
-        "transaction_id": tx.id,
-        "due_date": due.isoformat(),
-        "copy_id": copy.id
+        "transaction_id": res["transaction_id"],
+        "due_date": res["due_date"],
+        "copy_id": tx.copy_id if tx else None,
     }

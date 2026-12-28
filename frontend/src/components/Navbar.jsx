@@ -5,6 +5,7 @@ import {
   Library,
   FileSearch,
   Sparkles,
+  Compass,
   Upload,
   ShieldCheck,
   Menu,
@@ -39,6 +40,8 @@ const VIEW_LABELS = {
   catalog: 'Book Catalogue',
   mylibrary: 'My Library',
   research: 'Research Repository',
+  domains: 'Explore Domains',
+  domainDetail: 'Domain Details',
   semantic: 'AI Discovery',
   upload: 'Deposit Research Paper',
   admin: 'Librarian Operations'
@@ -85,6 +88,7 @@ export default function Navbar({
     { id: 'catalog', label: 'Book Catalogue', icon: BookOpen },
     { id: 'mylibrary', label: 'My Library', icon: Library, authRequired: true },
     { id: 'research', label: 'Research Repository', icon: FileSearch },
+    { id: 'domains', label: 'Explore Domains', icon: Compass },
     { id: 'semantic', label: 'AI Discovery', icon: Sparkles, isAI: true }
   ];
 

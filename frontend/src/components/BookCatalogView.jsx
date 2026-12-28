@@ -13,6 +13,7 @@ export default function BookCatalogView({ user, onOpenAuth }) {
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('');
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [availabilityFilter, setAvailabilityFilter] = useState('all'); // 'all' | 'available' | 'unavailable'
   const [sortBy, setSortBy] = useState('title'); // 'title' | 'year_desc' | 'copies_desc'
 
@@ -38,7 +39,7 @@ export default function BookCatalogView({ user, onOpenAuth }) {
     setError('');
     try {
       const data = await getBooks({
-        search: overrideSearch !== null ? overrideSearch : search,
+        search: overrideSearch !== null ? overrideSearch : appliedSearch,
         category_id: selectedCategory ? parseInt(selectedCategory, 10) : undefined,
         available_only: availabilityFilter === 'available'
       });
@@ -48,32 +49,34 @@ export default function BookCatalogView({ user, onOpenAuth }) {
     } finally {
       setLoading(false);
     }
-  }, [search, selectedCategory, availabilityFilter]);
+  }, [appliedSearch, selectedCategory, availabilityFilter]);
 
   useEffect(() => {
-    fetchCategories();
+    const t = setTimeout(() => { fetchCategories(); }, 0);
+    return () => clearTimeout(t);
   }, [fetchCategories]);
 
   useEffect(() => {
-    fetchBooks();
-  }, [selectedCategory, availabilityFilter]);
+    const t = setTimeout(() => { fetchBooks(); }, 0);
+    return () => clearTimeout(t);
+  }, [fetchBooks]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchBooks();
+    setAppliedSearch(search);
   };
 
   const handleClearSearch = () => {
     setSearch('');
-    fetchBooks('');
+    setAppliedSearch('');
   };
 
   const handleResetFilters = () => {
     setSearch('');
+    setAppliedSearch('');
     setSelectedCategory('');
     setAvailabilityFilter('all');
     setSortBy('title');
-    fetchBooks('');
   };
 
   const handleOpenDetail = async (bookId) => {

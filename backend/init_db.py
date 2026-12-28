@@ -88,9 +88,10 @@ def init_advanced_features():
                 ORDER BY year DESC;
             """))
 
-            # SQLite Trigger
+            # SQLite Trigger (drop & recreate to keep definition aligned with status column)
+            conn.execute(text("DROP TRIGGER IF EXISTS trg_update_availability_on_return;"))
             conn.execute(text("""
-                CREATE TRIGGER IF NOT EXISTS trg_update_availability_on_return
+                CREATE TRIGGER trg_update_availability_on_return
                 AFTER UPDATE OF return_date ON borrow_transactions
                 WHEN NEW.return_date IS NOT NULL AND OLD.return_date IS NULL
                 BEGIN

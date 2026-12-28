@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Bookmark, ExternalLink, Sparkles, FileText, Info } from 'lucide-react';
 import Modal from './ui/Modal';
 import StatusBadge from './ui/StatusBadge';
 import { LoadingState, AlertBanner } from './ui/StateFeedback';
-import { accessPaperDocument } from '../api';
+import { accessPaperDocument, getDomainsForPaper } from '../api';
 import {
   formatPaperTitle,
   analyzePaperAbstract,
@@ -24,6 +24,17 @@ export default function PaperDetailModal({
 }) {
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [domainsByPaper, setDomainsByPaper] = useState({ paperId: null, items: [] });
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!paper?.id) return;
+    getDomainsForPaper(paper.id)
+      .then((res) => { if (!cancelled) setDomainsByPaper({ paperId: paper.id, items: res || [] }); })
+      .catch(() => { if (!cancelled) setDomainsByPaper({ paperId: paper.id, items: [] }); });
+    return () => { cancelled = true; };
+  }, [paper?.id]);
+  const domains = paper?.id && domainsByPaper.paperId === paper.id ? domainsByPaper.items : [];
 
   const isOpen = Boolean(paper) || loading;
   const titleInfo = paper ? formatPaperTitle(paper.title) : null;
@@ -73,6 +84,9 @@ export default function PaperDetailModal({
             {metaInfo?.sourceLabel && (
               <StatusBadge status="SOURCE" tone="primary" label={metaInfo.sourceLabel} />
             )}
+            {domains.map((dm) => (
+              <StatusBadge key={dm.domain_id} status="DOMAIN" tone="ai" label={dm.domain_name} />
+            ))}
           </div>
         ) : null
       }

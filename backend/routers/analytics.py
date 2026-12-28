@@ -98,3 +98,163 @@ def get_analytics_summary(db: Session = Depends(get_db)):
     # Store in cache
     _analytics_cache = {"ts": now_ts, "data": result}
     return result
+
+
+@router.get("/domains")
+def get_domain_analytics(db: Session = Depends(get_db)):
+    """Real database-backed domain analytics (zero synthetic metrics)."""
+    domains = (
+        db.query(models.KnowledgeDomain)
+        .filter(models.KnowledgeDomain.status == "ACTIVE")
+        .order_by(models.KnowledgeDomain.domain_name)
+        .all()
+    )
+    dids = [d.domain_id for d in domains]
+    if not dids:
+        return {
+            "source_note": "Computed strictly from live database records.",
+            "domains": [],
+            "most_popular_domains": [],
+            "books_borrowed_by_domain": [],
+            "most_accessed_papers": [],
+            "trending_topics": [],
+        }
+
+    # Resource counts
+    book_counts = dict(
+        db.query(models.BookDomain.domain_id, func.count(models.BookDomain.book_id))
+        .join(models.Book, models.Book.id == models.BookDomain.book_id)
+        .filter(models.BookDomain.domain_id.in_(dids), models.Book.is_active == True, models.BookDomain.review_status != "REJECTED")
+        .group_by(models.BookDomain.domain_id)
+        .all()
+    )
+    paper_counts = dict(
+        db.query(models.PaperDomain.domain_id, func.count(models.PaperDomain.paper_id))
+        .filter(models.PaperDomain.domain_id.in_(dids), models.PaperDomain.review_status != "REJECTED")
+        .group_by(models.PaperDomain.domain_id)
+        .all()
+    )
+
+    # Books borrowed by domain
+    borrow_rows = dict(
+        db.query(models.BookDomain.domain_id, func.count(models.BorrowTransaction.id))
+        .join(models.BookCopy, models.BookCopy.book_id == models.BookDomain.book_id)
+        .join(models.BorrowTransaction, models.BorrowTransaction.copy_id == models.BookCopy.id)
+        .filter(models.BookDomain.domain_id.in_(dids), models.BookDomain.review_status != "REJECTED")
+        .group_by(models.BookDomain.domain_id)
+        .all()
+    )
+
+    # Paper interactions by domain
+    interaction_rows = dict(
+        db.query(models.PaperDomain.domain_id, func.count(models.PaperInteraction.id))
+        .join(models.PaperInteraction, models.PaperInteraction.paper_id == models.PaperDomain.paper_id)
+        .filter(models.PaperDomain.domain_id.in_(dids), models.PaperDomain.review_status != "REJECTED")
+        .group_by(models.PaperDomain.domain_id)
+        .all()
+    )
+
+    # Distinct engaged users per domain (from actual borrows + paper interactions)
+    engaged_users = {did: set() for did in dids}
+    for did, uid in (
+        db.query(models.BookDomain.domain_id, models.BorrowTransaction.student_id)
+        .join(models.BookCopy, models.BookCopy.book_id == models.BookDomain.book_id)
+        .join(models.BorrowTransaction, models.BorrowTransaction.copy_id == models.BookCopy.id)
+        .filter(models.BookDomain.domain_id.in_(dids), models.BookDomain.review_status != "REJECTED")
+        .distinct()
+        .all()
+    ):
+        engaged_users[did].add(uid)
+    for did, uid in (
+        db.query(models.PaperDomain.domain_id, models.PaperInteraction.user_id)
+        .join(models.PaperInteraction, models.PaperInteraction.paper_id == models.PaperDomain.paper_id)
+        .filter(models.PaperDomain.domain_id.in_(dids), models.PaperDomain.review_status != "REJECTED")
+        .distinct()
+        .all()
+    ):
+        engaged_users[did].add(uid)
+
+    domain_metrics = []
+    for d in domains:
+        did = d.domain_id
+        borrows = int(borrow_rows.get(did, 0))
+        interactions = int(interaction_rows.get(did, 0))
+        domain_metrics.append({
+            "domain_id": did,
+            "domain_name": d.domain_name,
+            "book_count": int(book_counts.get(did, 0)),
+            "paper_count": int(paper_counts.get(did, 0)),
+            "books_borrowed": borrows,
+            "paper_interactions": interactions,
+            "total_activity": borrows + interactions,
+            "engaged_users": len(engaged_users[did]),
+        })
+
+    most_popular = sorted(
+        [m for m in domain_metrics if m["total_activity"] > 0],
+        key=lambda x: (-x["total_activity"], x["domain_name"]),
+    )
+    books_borrowed_by_domain = sorted(
+        [m for m in domain_metrics if m["books_borrowed"] > 0],
+        key=lambda x: (-x["books_borrowed"], x["domain_name"]),
+    )
+
+    most_accessed_raw = (
+        db.query(
+            models.ResearchPaper.id,
+            models.ResearchPaper.title,
+            models.ResearchPaper.year,
+            func.count(models.PaperInteraction.id).label("access_count"),
+        )
+        .join(models.PaperInteraction, models.PaperInteraction.paper_id == models.ResearchPaper.id)
+        .group_by(models.ResearchPaper.id, models.ResearchPaper.title, models.ResearchPaper.year)
+        .order_by(text("access_count DESC"))
+        .limit(8)
+        .all()
+    )
+    most_accessed_papers = [
+        {"paper_id": r[0], "title": r[1], "year": r[2], "access_count": int(r[3])}
+        for r in most_accessed_raw
+    ]
+
+    # Recent domain publication counts (latest 3 years present in DB)
+    recent_years = [
+        r[0]
+        for r in db.query(models.ResearchPaper.year)
+        .distinct()
+        .order_by(models.ResearchPaper.year.desc())
+        .limit(3)
+        .all()
+        if r[0] is not None
+    ]
+    trending_topics = []
+    if recent_years:
+        tr_rows = (
+            db.query(
+                models.KnowledgeDomain.domain_name,
+                func.count(models.PaperDomain.paper_id).label("recent_papers"),
+            )
+            .join(models.PaperDomain, models.PaperDomain.domain_id == models.KnowledgeDomain.domain_id)
+            .join(models.ResearchPaper, models.ResearchPaper.id == models.PaperDomain.paper_id)
+            .filter(
+                models.ResearchPaper.year.in_(recent_years),
+                models.PaperDomain.review_status != "REJECTED",
+            )
+            .group_by(models.KnowledgeDomain.domain_name)
+            .order_by(text("recent_papers DESC"))
+            .limit(8)
+            .all()
+        )
+        trending_topics = [
+            {"domain_name": r[0], "recent_papers": int(r[1]), "year_window": f"{min(recent_years)}-{max(recent_years)}"}
+            for r in tr_rows
+        ]
+
+    return {
+        "source_note": "Computed strictly from live database records and recorded user interactions.",
+        "domains": domain_metrics,
+        "most_popular_domains": most_popular,
+        "books_borrowed_by_domain": books_borrowed_by_domain,
+        "most_accessed_papers": most_accessed_papers,
+        "trending_topics": trending_topics,
+    }

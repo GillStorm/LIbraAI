@@ -1,202 +1,163 @@
 """
-LibraAI - SQLite to PostgreSQL + pgvector Migration Tool
-Migrates all relational schema, pgvector extension, cosine index,
-and existing dataset (users, books, copies, research papers, embeddings)
-from SQLite to PostgreSQL.
+LibraAI - Full SQLite to PostgreSQL + pgvector Migration Tool (Milestone 10).
+
+Migrates ALL 33 relational tables (in FK dependency order), creates the pgvector
+extension, adds HNSW cosine indexes on both research_papers(embedding) and
+book_embeddings(embedding), initializes views/triggers, and resets PostgreSQL
+sequences. Idempotent: skips rows whose primary key already exists.
+
+Does NOT run automatically against production. Test on a staging/copy DB first.
+
+Usage:
+  python migrate_to_postgres.py postgresql://user:pass@host:5432/dbname
 """
 
 import os
 import sys
 from pathlib import Path
 
-# Add backend directory to path
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from sqlalchemy import create_engine, text, inspect
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, inspect, text
 import models
 
-def run_migration(pg_url=None):
+# Ordered strictly so parent rows exist before child foreign keys.
+ORDERED_TABLES = [
+    ("roles", "id"),
+    ("users", "id"),
+    ("categories", "id"),
+    ("authors", "id"),
+    ("books", "id"),
+    ("book_authors", None),
+    ("book_copies", "id"),
+    ("borrow_transactions", "id"),
+    ("fines", "id"),
+    ("reservations", "id"),
+    ("research_domains", "id"),
+    ("research_topics", "id"),
+    ("research_papers", "id"),
+    ("paper_authors", None),
+    ("paper_topics", None),
+    ("documents", "id"),
+    ("document_metadata", "id"),
+    ("document_processing", "id"),
+    ("access_controls", "id"),
+    ("paper_interactions", "id"),
+    ("user_interests", "id"),
+    ("recommendations", "id"),
+    ("research_projects", "id"),
+    ("knowledge_domains", "domain_id"),
+    ("book_domains", None),
+    ("paper_domains", None),
+    ("book_embeddings", None),
+    ("search_history", "id"),
+    ("learning_pathways", "pathway_id"),
+    ("pathway_steps", "step_id"),
+    ("user_pathways", "id"),
+    ("user_pathway_progress", "id"),
+    ("user_domain_preferences", None),
+]
+
+
+def _copy_table(sqlite_engine, pg_engine, table_name: str):
+    if table_name not in models.Base.metadata.tables:
+        print(f"  [SKIP] {table_name} (not in metadata)")
+        return 0
+    if table_name not in inspect(sqlite_engine).get_table_names():
+        print(f"  [SKIP] {table_name} (absent in source SQLite)")
+        return 0
+
+    tbl = models.Base.metadata.tables[table_name]
+    with sqlite_engine.connect() as s_conn:
+        src_cols = {c["name"] for c in inspect(sqlite_engine).get_columns(table_name)}
+        common_cols = [c.name for c in tbl.columns if c.name in src_cols]
+        rows = s_conn.execute(text(f'SELECT {", ".join(common_cols)} FROM "{table_name}"')).mappings().all()
+
+    if not rows:
+        print(f"  [OK]   {table_name}: 0 rows")
+        return 0
+
+    # PostgreSQL ON CONFLICT DO NOTHING keeps the migration safe & idempotent
+    col_list = ", ".join(f'"{c}"' for c in common_cols)
+    val_list = ", ".join(f":{c}" for c in common_cols)
+    insert_sql = text(f'INSERT INTO "{table_name}" ({col_list}) VALUES ({val_list}) ON CONFLICT DO NOTHING')
+
+    with pg_engine.begin() as p_conn:
+        for row in rows:
+            p_conn.execute(insert_sql, dict(row))
+
+    print(f"  [OK]   {table_name}: processed {len(rows)} row(s)")
+    return len(rows)
+
+
+def run_migration(pg_url=None, sqlite_path=None):
     if not pg_url:
         pg_url = os.getenv("PG_DATABASE_URL", "postgresql://libraai:libraaipassword@localhost:5432/libraaidb")
+    if pg_url.startswith("postgres://"):
+        pg_url = pg_url.replace("postgres://", "postgresql://", 1)
 
-    sqlite_path = (BASE_DIR / "libraai.db").resolve()
-    sqlite_url = f"sqlite:///{sqlite_path.as_posix()}"
+    src_path = Path(sqlite_path) if sqlite_path else (BASE_DIR / "libraai.db").resolve()
+    sqlite_url = f"sqlite:///{src_path.as_posix()}"
 
-    print(f"Source SQLite: {sqlite_url}")
+    print(f"Source SQLite:     {sqlite_url}")
     print(f"Target PostgreSQL: {pg_url}")
 
-    # 1. Connect to PostgreSQL
     try:
         pg_engine = create_engine(pg_url, pool_pre_ping=True)
-        with pg_engine.connect() as conn:
-            print("Connected to PostgreSQL successfully.")
-            # Enable pgvector extension
+        with pg_engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-            conn.commit()
-            print("Enabled PostgreSQL extension: vector")
+        print("Connected to PostgreSQL and enabled pgvector extension.")
     except Exception as e:
         print(f"Error connecting to PostgreSQL: {e}")
-        print("Please ensure Docker container 'libraai_db' is running (docker-compose up -d db).")
         return False
 
-    # 2. Create tables in PostgreSQL
     print("Creating all tables in PostgreSQL...")
     models.Base.metadata.create_all(bind=pg_engine)
-    print("PostgreSQL tables created successfully.")
 
-    # 3. Create HNSW Vector Index on research_papers.embedding
-    with pg_engine.connect() as conn:
-        try:
-            conn.execute(text("""
-                CREATE INDEX IF NOT EXISTS idx_research_papers_embedding_hnsw 
-                ON research_papers 
-                USING hnsw (embedding vector_cosine_ops);
-            """))
-            conn.commit()
-            print("Created HNSW vector index on research_papers(embedding).")
-        except Exception as e:
-            print(f"Note: Vector index creation skipped or deferred: {e}")
+    # Create HNSW cosine vector indexes on both research_papers and book_embeddings
+    with pg_engine.begin() as conn:
+        for idx_sql in [
+            "CREATE INDEX IF NOT EXISTS idx_research_papers_embedding_hnsw ON research_papers USING hnsw (embedding vector_cosine_ops);",
+            "CREATE INDEX IF NOT EXISTS idx_book_embeddings_embedding_hnsw ON book_embeddings USING hnsw (embedding vector_cosine_ops);",
+        ]:
+            try:
+                conn.execute(text(idx_sql))
+            except Exception as exc:
+                print(f"  [WARN] Vector index deferred: {exc}")
 
-    # 4. Initialize views and triggers in PostgreSQL
+    # Initialize views, triggers, and performance indexes
     import init_db
-    # Temporarily bind engine to pg_engine
     init_db.engine = pg_engine
     init_db.init_advanced_features()
 
-    # 5. Copy Data from SQLite
     sqlite_engine = create_engine(sqlite_url, connect_args={"check_same_thread": False})
-    SqliteSession = sessionmaker(bind=sqlite_engine)
-    PgSession = sessionmaker(bind=pg_engine)
+    print("\nCopying tables in FK dependency order...")
+    for table_name, _ in ORDERED_TABLES:
+        _copy_table(sqlite_engine, pg_engine, table_name)
 
-    sqlite_db = SqliteSession()
-    pg_db = PgSession()
-
-    try:
-        # Migrate Users
-        users = sqlite_db.query(models.User).all()
-        for u in users:
-            existing = pg_db.query(models.User).filter(models.User.email == u.email).first()
-            if not existing:
-                new_u = models.User(
-                    id=u.id,
-                    name=u.name,
-                    email=u.email,
-                    hashed_password=u.hashed_password,
-                    role=u.role,
-                    department=getattr(u, "department", None),
-                    phone=getattr(u, "phone", None),
-                    status=getattr(u, "status", "active")
-                )
-                pg_db.add(new_u)
-        pg_db.commit()
-        print(f"Migrated {len(users)} users.")
-
-        # Migrate Categories
-        cats = sqlite_db.query(models.Category).all()
-        for c in cats:
-            existing = pg_db.query(models.Category).filter(models.Category.id == c.id).first()
-            if not existing:
-                pg_db.add(models.Category(id=c.id, name=c.name, description=getattr(c, "description", None)))
-        pg_db.commit()
-        print(f"Migrated {len(cats)} categories.")
-
-        # Migrate Authors
-        authors = sqlite_db.query(models.Author).all()
-        for a in authors:
-            existing = pg_db.query(models.Author).filter(models.Author.id == a.id).first()
-            if not existing:
-                pg_db.add(models.Author(id=a.id, name=a.name, email=getattr(a, "email", None), bio=getattr(a, "bio", None)))
-        pg_db.commit()
-        print(f"Migrated {len(authors)} authors.")
-
-        # Migrate Books
-        books = sqlite_db.query(models.Book).all()
-        for b in books:
-            existing = pg_db.query(models.Book).filter(models.Book.id == b.id).first()
-            if not existing:
-                pg_db.add(models.Book(
-                    id=b.id,
-                    title=b.title,
-                    year=b.year,
-                    isbn=b.isbn,
-                    category_id=b.category_id,
-                    publisher=getattr(b, "publisher", None),
-                    edition=getattr(b, "edition", None),
-                    description=getattr(b, "description", None),
-                    is_active=getattr(b, "is_active", True)
-                ))
-        pg_db.commit()
-        print(f"Migrated {len(books)} books.")
-
-        # Migrate Book Authors
-        with sqlite_engine.connect() as s_conn:
-            ba_rows = s_conn.execute(models.book_authors_association.select()).fetchall()
-            with pg_engine.connect() as p_conn:
-                for row in ba_rows:
-                    p_conn.execute(
-                        models.book_authors_association.insert().prefix_with("OR IGNORE" if "sqlite" in str(p_conn.engine.url) else "").values(
-                            book_id=row.book_id, author_id=row.author_id
-                        )
+    # Reset PostgreSQL serial sequences to MAX(pk)
+    with pg_engine.begin() as conn:
+        for table_name, pk_col in ORDERED_TABLES:
+            if not pk_col:
+                continue
+            try:
+                conn.execute(
+                    text(
+                        f"SELECT setval(pg_get_serial_sequence('{table_name}', '{pk_col}'), "
+                        f"COALESCE((SELECT MAX(\"{pk_col}\") FROM \"{table_name}\"), 1), "
+                        f"(SELECT COUNT(*) > 0 FROM \"{table_name}\"));"
                     )
-                p_conn.commit()
+                )
+            except Exception:
+                pass
 
-        # Migrate Book Copies
-        copies = sqlite_db.query(models.BookCopy).all()
-        for cp in copies:
-            existing = pg_db.query(models.BookCopy).filter(models.BookCopy.id == cp.id).first()
-            if not existing:
-                pg_db.add(models.BookCopy(
-                    id=cp.id,
-                    book_id=cp.book_id,
-                    available=cp.available,
-                    status=getattr(cp, "status", "AVAILABLE" if cp.available else "BORROWED"),
-                    barcode=getattr(cp, "barcode", f"LIB-{cp.book_id:04d}-{cp.id:04d}"),
-                    location=getattr(cp, "location", "Main Stack")
-                ))
-        pg_db.commit()
-        print(f"Migrated {len(copies)} book copies.")
+    print("\nAll tables migrated to PostgreSQL + pgvector cleanly.")
+    return True
 
-        # Migrate Research Papers
-        papers = sqlite_db.query(models.ResearchPaper).all()
-        for p in papers:
-            existing = pg_db.query(models.ResearchPaper).filter(models.ResearchPaper.id == p.id).first()
-            if not existing:
-                pg_db.add(models.ResearchPaper(
-                    id=p.id,
-                    title=p.title,
-                    abstract=p.abstract,
-                    year=p.year,
-                    doi=p.doi,
-                    metadata_json=p.metadata_json,
-                    document_url=p.document_url,
-                    uploaded_by=p.uploaded_by,
-                    embedding=p.embedding
-                ))
-        pg_db.commit()
-        print(f"Migrated {len(papers)} research papers with vector embeddings.")
-
-        # Update PostgreSQL Primary Key Sequences
-        with pg_engine.connect() as conn:
-            for table in ["users", "categories", "authors", "books", "book_copies", "research_papers"]:
-                try:
-                    conn.execute(text(f"SELECT setval('{table}_id_seq', (SELECT MAX(id) FROM {table}));"))
-                except Exception:
-                    pass
-            conn.commit()
-
-        print("\nAll database records successfully migrated to PostgreSQL + pgvector!")
-        return True
-
-    except Exception as e:
-        pg_db.rollback()
-        print(f"Migration error: {e}")
-        return False
-    finally:
-        sqlite_db.close()
-        pg_db.close()
 
 if __name__ == "__main__":
-    url = sys.argv[1] if len(sys.argv) > 1 else None
-    run_migration(url)
+    target_url = sys.argv[1] if len(sys.argv) > 1 else None
+    source_sqlite = sys.argv[2] if len(sys.argv) > 2 else None
+    ok = run_migration(target_url, source_sqlite)
+    sys.exit(0 if ok else 1)

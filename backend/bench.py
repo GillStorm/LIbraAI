@@ -11,7 +11,7 @@ for label, url in endpoints:
     if url is None:
         t = time.time()
         r = requests.post("http://127.0.0.1:8000/auth/login",
-                          data={"username": "admin@libraai.edu", "password": "password123"})
+                          data={"username": "admin@libra.ai", "password": "admin123"})
         elapsed = time.time() - t
         status = r.status_code
         result = "ok" if status == 200 else r.text[:60]

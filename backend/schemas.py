@@ -1,5 +1,5 @@
-from pydantic import BaseModel, EmailStr
-from typing import List, Optional, Any
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from typing import List, Optional, Any, Literal
 from datetime import datetime
 
 # ================= AUTH & USER SCHEMAS =================
@@ -294,6 +294,8 @@ class RecommendationItem(BaseModel):
     description: str
     score: float
     reason: str
+    domain: Optional[str] = None
+    domain_id: Optional[int] = None
     extra: Optional[dict] = None
 
 class AnalyticsSummary(BaseModel):
@@ -308,3 +310,151 @@ class AnalyticsSummary(BaseModel):
     popular_categories: List[dict]
     research_trends: List[dict]
     most_viewed_papers: List[dict]
+
+
+# ================= KNOWLEDGE DOMAIN SCHEMAS (MILESTONE 3) =================
+DomainStatus = Literal["ACTIVE", "INACTIVE", "ARCHIVED"]
+DomainReviewStatus = Literal["PENDING_REVIEW", "APPROVED", "REJECTED"]
+DomainAssignmentSource = Literal["RULE", "TOPIC", "CATEGORY", "AI", "ADMIN"]
+
+
+class KnowledgeDomainCreate(BaseModel):
+    domain_name: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = None
+    status: DomainStatus = "ACTIVE"
+
+    @field_validator("domain_name")
+    @classmethod
+    def _strip_domain_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("domain_name cannot be blank")
+        return cleaned
+
+
+class KnowledgeDomainUpdate(BaseModel):
+    domain_name: Optional[str] = Field(None, min_length=1, max_length=120)
+    description: Optional[str] = None
+    status: Optional[DomainStatus] = None
+
+    @field_validator("domain_name")
+    @classmethod
+    def _strip_domain_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("domain_name cannot be blank")
+        return cleaned
+
+
+class KnowledgeDomainSummary(BaseModel):
+    domain_id: int
+    domain_name: str
+    description: Optional[str] = None
+    created_at: datetime
+    status: str
+    book_count: int = 0
+    paper_count: int = 0
+    total_resource_count: int = 0
+    approved_count: int = 0
+    pending_review_count: int = 0
+    related_topics: List[str] = []
+
+    class Config:
+        from_attributes = True
+
+
+class BookDomainAssign(BaseModel):
+    book_id: int
+    relevance_score: float = Field(1.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    review_status: DomainReviewStatus = "APPROVED"
+
+
+class PaperDomainAssign(BaseModel):
+    paper_id: int
+    relevance_score: float = Field(1.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    review_status: DomainReviewStatus = "APPROVED"
+
+
+class DomainMappingReviewUpdate(BaseModel):
+    relevance_score: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    review_status: Optional[DomainReviewStatus] = None
+
+
+class DomainMappingRecord(BaseModel):
+    resource_type: Literal["BOOK", "PAPER"]
+    resource_id: int
+    title: str
+    domain_id: int
+    domain_name: str
+    relevance_score: float
+    assignment_source: str
+    review_status: str
+    created_at: datetime
+
+
+class DomainRelatedLink(BaseModel):
+    domain_id: int
+    domain_name: str
+    shared_resource_count: int
+
+
+class DomainResourceSummary(BaseModel):
+    resource_type: Literal["BOOK", "PAPER"]
+    resource_id: int
+    title: str
+    year: Optional[int] = None
+    relevance_score: float
+    review_status: str
+    activity_count: Optional[int] = None
+    activity_metric: Optional[str] = None
+    reason: Optional[str] = None
+    is_personalized: bool = False
+
+
+class DomainBookItem(BaseModel):
+    id: int
+    title: str
+    year: int
+    isbn: Optional[str] = None
+    publisher: Optional[str] = None
+    edition: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[Category] = None
+    authors: List[Author] = []
+    available_copies_count: int = 0
+    total_copies_count: int = 0
+    relevance_score: float
+    assignment_source: str
+    review_status: str
+    borrow_count: int = 0
+
+
+class DomainPaperItem(BaseModel):
+    id: int
+    title: str
+    abstract: str
+    year: int
+    doi: Optional[str] = None
+    type: Optional[str] = "Conference Paper"
+    access_level: Optional[str] = "PUBLIC"
+    document_url: Optional[str] = None
+    metadata_json: Optional[Any] = None
+    keywords: List[str] = []
+    extracted_topics: List[str] = []
+    topics: List[ResearchTopic] = []
+    nlp_summary: Optional[str] = None
+    processing_status: Optional[str] = None
+    relevance_score: float
+    assignment_source: str
+    review_status: str
+    interaction_count: int = 0
+
+
+class KnowledgeDomainDetail(KnowledgeDomainSummary):
+    books: List[DomainBookItem] = []
+    papers: List[DomainPaperItem] = []
+    popular_resources: List[DomainResourceSummary] = []
+    recommended_resources: List[DomainResourceSummary] = []
+    related_domains: List[DomainRelatedLink] = []

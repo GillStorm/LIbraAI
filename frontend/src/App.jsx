@@ -5,6 +5,8 @@ import DashboardView from './components/DashboardView';
 import BookCatalogView from './components/BookCatalogView';
 import MyLibraryView from './components/MyLibraryView';
 import ResearchRepositoryView from './components/ResearchRepositoryView';
+import ExploreDomainsView from './components/ExploreDomainsView';
+import DomainDetailView from './components/DomainDetailView';
 import SemanticSearchView from './components/SemanticSearchView';
 import UploadPaperView from './components/UploadPaperView';
 import AdminDeskView from './components/AdminDeskView';
@@ -25,8 +27,20 @@ import {
 } from './api';
 import './index.css';
 
+function parseLocationState() {
+  const path = window.location.pathname || '/';
+  const domMatch = path.match(/^\/domains\/(\d+)\/?$/);
+  if (domMatch) return { tab: 'domainDetail', domainId: Number(domMatch[1]) };
+  if (path === '/domains' || path === '/domains/') return { tab: 'domains', domainId: null };
+  return { tab: 'dashboard', domainId: null };
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const initialRoute = parseLocationState();
+  const [activeTab, setActiveTab] = useState(initialRoute.tab);
+  const [selectedDomainId, setSelectedDomainId] = useState(initialRoute.domainId);
+  const [semanticInitialTab, setSemanticInitialTab] = useState('unified');
+  const [pathwayDomainId, setPathwayDomainId] = useState(null);
   const [user, setUser] = useState(() => getStoredUser());
   const [theme, setTheme] = useState(() => localStorage.getItem('libra_theme') || 'light');
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -74,10 +88,10 @@ export default function App() {
   }, []);
 
   // Hydrate full profile (/auth/me) and saved papers on mount / user change
+  const userId = user?.id ?? null;
   useEffect(() => {
     let cancelled = false;
-    if (!user) {
-      setSavedPaperIds(new Set());
+    if (!userId) {
       return;
     }
 
@@ -102,11 +116,15 @@ export default function App() {
         }
       });
 
-    refreshSavedIds(user);
+    getSavedPapers()
+      .then((saved) => {
+        if (!cancelled) setSavedPaperIds(new Set(saved.map((p) => p.id)));
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [user?.id, refreshSavedIds]);
+  }, [userId]);
 
   const handleAuthSuccess = (authData) => {
     setNavNotice('');
@@ -125,6 +143,26 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseLocationState();
+      setActiveTab(next.tab);
+      setSelectedDomainId(next.domainId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleOpenDomain = useCallback((domainId) => {
+    setNavNotice('');
+    setSelectedDomainId(Number(domainId));
+    setActiveTab('domainDetail');
+    const targetPath = `/domains/${domainId}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ tab: 'domainDetail', domainId: Number(domainId) }, '', targetPath);
+    }
+  }, []);
+
   const handleTabChange = (tabId) => {
     setNavNotice('');
     if ((tabId === 'mylibrary' || tabId === 'upload') && !user) {
@@ -136,6 +174,15 @@ export default function App() {
       return;
     }
     setActiveTab(tabId);
+    if (tabId === 'domains') {
+      setSelectedDomainId(null);
+      if (window.location.pathname !== '/domains') {
+        window.history.pushState({ tab: 'domains' }, '', '/domains');
+      }
+    } else if (window.location.pathname.startsWith('/domains')) {
+      setSelectedDomainId(null);
+      window.history.pushState({ tab: tabId }, '', '/');
+    }
   };
 
   const handleOpenBookDetail = async (bookId) => {
@@ -278,13 +325,43 @@ export default function App() {
         />
       )}
 
+      {activeTab === 'domains' && (
+        <ExploreDomainsView
+          onOpenDomain={handleOpenDomain}
+          onOpenUnifiedSearch={() => {
+            setSemanticInitialTab('unified');
+            handleTabChange('semantic');
+          }}
+        />
+      )}
+
+      {activeTab === 'domainDetail' && selectedDomainId && (
+        <DomainDetailView
+          domainId={selectedDomainId}
+          user={user}
+          onBack={() => handleTabChange('domains')}
+          onOpenDomain={handleOpenDomain}
+          onOpenBookDetail={handleOpenBookDetail}
+          onOpenPaperDetail={handleOpenPaperDetail}
+          onOpenPathway={(domId) => {
+            setPathwayDomainId(domId);
+            setSemanticInitialTab('pathways');
+            handleTabChange('semantic');
+          }}
+          onOpenAuth={() => setIsAuthOpen(true)}
+        />
+      )}
+
       {activeTab === 'semantic' && (
         <SemanticSearchView
           user={user}
+          initialSubTab={semanticInitialTab}
+          initialPathwayDomainId={pathwayDomainId}
           savedPaperIds={savedPaperIds}
           onToggleSave={handleToggleSavePaper}
           onOpenPaperDetail={handleOpenPaperDetail}
           onOpenBookDetail={handleOpenBookDetail}
+          onOpenDomain={handleOpenDomain}
           onOpenAuth={() => setIsAuthOpen(true)}
         />
       )}
